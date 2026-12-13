@@ -167,7 +167,7 @@ runs:
         source "$SCRIPT_DIR/libexec/llvmup-selection.sh"
         PROFILE="$INPUT_PROFILE"
         COMPONENTS=()
-        while IFS= read -r component; do [ -z "$component" ] || COMPONENTS+=("$component"); done < <(printf '%s' "$INPUT_COMPONENTS" | tr ',[:space:]' '\n')
+        while IFS= read -r component; do [ -z "$component" ] || COMPONENTS+=("$component"); done < <(printf '%s\n' "$INPUT_COMPONENTS" | tr ',[:space:]' '\n')
         STRIP=0; [ "$INPUT_STRIP" != true ] || STRIP=1
         llvm_selection_init
         printf 'key=%s\n' "$(jq -r '.key' <<< "$LLVM_SELECTION_JSON")" >> "$GITHUB_OUTPUT"
@@ -299,7 +299,7 @@ runs:
         [ -z "$INPUT_TARGET" ] || args+=(--target "$INPUT_TARGET")
         [ "$INPUT_STRIP" != true ] || args+=(--strip)
         [ "$INPUT_VERBOSE" = true ] || args+=(--quiet)
-        while IFS= read -r component; do [ -z "$component" ] || args+=(--component "$component"); done < <(printf '%s' "$INPUT_COMPONENTS" | tr ',[:space:]' '\n')
+        while IFS= read -r component; do [ -z "$component" ] || args+=(--component "$component"); done < <(printf '%s\n' "$INPUT_COMPONENTS" | tr ',[:space:]' '\n')
         llvmup install "${args[@]}"
 
     - name: Install or validate provider toolchain on Windows
