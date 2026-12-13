@@ -319,6 +319,27 @@ class SelectionTests(unittest.TestCase):
             with self.subTest(env=env), mock.patch.dict(os.environ, env), self.assertRaises(ValueError):
                 selection.tar_reader(archive)
 
+    @unittest.skipUnless(shutil.which('zstd'), 'requires native zstd')
+    def test_zstd_large_window_selection_and_checksum(self):
+        tar = self.archive([('bin/clang-scan-deps', b'scanner', None)], compression='')
+        # Streaming input prevents zstd from shrinking the window to the fixture size.
+        frame = subprocess.run(['zstd', '--long=30', '--check', '-c'], input=tar.read_bytes(),
+                               stdout=subprocess.PIPE, check=True).stdout
+        self.assertEqual(frame[:6], b'\x28\xb5\x2f\xfd\x04\xa0')
+        archive = self.root/'download'
+        archive.write_bytes(frame)
+        spec = selection.selection('minimal', ['clang-scan-deps'])
+        destination = self.root/'selected'
+        with mock.patch.dict(os.environ, {'LLVMUP_EXTRACTOR': 'auto'}):
+            selection.extract(archive, destination, spec)
+            self.assertEqual((destination/'bin/clang-scan-deps').read_bytes(), b'scanner')
+            self.assertTrue((destination/'bin/clang++').is_file())
+            self.assertFalse((destination/'bin/mlir-opt').exists())
+
+            archive.write_bytes(frame[:-1] + bytes([frame[-1] ^ 1]))
+            with self.assertRaises((subprocess.CalledProcessError, tarfile.TarError)):
+                selection.extract(archive, self.root/'corrupt', spec)
+
     def fake_xz(self, after):
         executable = self.root/'fake-xz'
         executable.write_text('#!'+sys.executable+'\nimport lzma, sys, time\n'

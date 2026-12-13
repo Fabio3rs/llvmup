@@ -157,16 +157,25 @@ def xz_environment():
     return {k: v for k, v in os.environ.items() if k not in ('XZ_DEFAULTS', 'XZ_OPT')}
 
 
-@contextmanager
 def open_parallel_tar(path, executable, threads):
     """Parallel XZ producer; TAR selection and writes remain forward-only."""
     command = [executable, '--decompress', '--stdout', f'--threads={threads}',
                '--memlimit-mt-decompress=256MiB', '--', str(path)]
-    process = subprocess.Popen(command, stdout=subprocess.PIPE, env=xz_environment())
+    return open_decompressed_tar(command, env=xz_environment())
+
+
+def open_zstd_tar(path, executable):
+    # LLVM releases use 1 GiB windows. Match the full installer's decoding limit.
+    return open_decompressed_tar([executable, '--decompress', '--stdout', '--long=31', '--', str(path)])
+
+
+@contextmanager
+def open_decompressed_tar(command, env=None):
+    process = subprocess.Popen(command, stdout=subprocess.PIPE, env=env)
     try:
         with tarfile.open(fileobj=process.stdout, mode='r|', bufsize=1024*1024) as archive:
             yield archive
-        # TAR ends at its zero records, potentially before XZ's checksum/footer.
+        # TAR ends at its zero records, potentially before the compression checksum.
         # Drain the pipe so the producer can finish and report late corruption.
         while process.stdout.read(1024*1024):
             pass
@@ -191,9 +200,13 @@ def tar_reader(path):
         raise ValueError('LLVMUP_EXTRACTOR must be auto, python or xz')
     if backend == 'python': return open_python_tar, 'Python'
     with open(path, 'rb') as source:
-        is_xz = source.read(6) == b'\xfd7zXZ\x00'
-    if not is_xz:
+        magic = source.read(6)
+    if magic != b'\xfd7zXZ\x00':
         if backend == 'xz': raise ValueError('LLVMUP_EXTRACTOR=xz requires an XZ archive')
+        if magic.startswith(b'\x28\xb5\x2f\xfd'):
+            executable = shutil.which('zstd')
+            if executable:
+                return lambda path: open_zstd_tar(path, executable), 'zstd'
         return open_python_tar, 'Python'
     try:
         cpus = len(os.sched_getaffinity(0))
