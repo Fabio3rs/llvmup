@@ -3,6 +3,11 @@ name: Action E2E
 on:
   workflow_dispatch:
     inputs:
+      intel:
+        description: Run only the dedicated Intel laboratory
+        type: choice
+        default: 'off'
+        options: ['off', doctor, prebuilt, source, fallback, all]
       version:
         description: Exact LLVM release to install on Linux and Windows
         required: true
@@ -31,7 +36,17 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  intel:
+    permissions:
+      contents: read
+      actions: read
+    if: inputs.intel != 'off' && inputs.intel != ''
+    uses: ./.github/workflows/macos-x64.yml
+    with:
+      mode: ${{ inputs.intel }}
+
   install:
+    if: inputs.intel == 'off' || inputs.intel == ''
     name: Install (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
@@ -193,6 +208,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Compiler/coverage smoke test failed' }
 
   providers:
+    if: inputs.intel == 'off' || inputs.intel == ''
     # Real downloads of the non-official providers through the provider path of the Action, followed
     # by a compile/link/run check that uses only the activated toolchain.
     name: Provider ${{ matrix.provider }} (${{ matrix.os }})

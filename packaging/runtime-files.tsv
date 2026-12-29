@@ -7,6 +7,8 @@ common 644 libexec/llvmup-extract.py
 common 644 libexec/recipes/official.json
 common 644 libexec/recipes/winlibs.json
 common 644 libexec/recipes/llvm-mingw.json
+bash 644 libexec/darwin.py
+bash 644 libexec/recipes/llvm-release-keys.asc
 bash 644 libexec/llvmup-selection.sh
 bash 755 llvmup
 bash 755 llvm-prebuilt

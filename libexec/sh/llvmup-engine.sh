@@ -21,6 +21,10 @@ RECIPES_DIR="$ENGINE_ROOT/libexec/recipes"
 
 ENGINE_QUIET="${LLVMUP_QUIET:-0}"
 
+eng_event() {
+    [ -z "${LLVMUP_REPORT:-}" ] || python3 "$ENGINE_ROOT/libexec/darwin.py" event "$@"
+}
+
 eng_err() { printf 'Error: %s\n' "$*" >&2; }
 eng_warn() { printf 'Warning: %s\n' "$*" >&2; }
 eng_info() { [ "$ENGINE_QUIET" = 1 ] || printf '%s\n' "$*" >&2; }
@@ -224,7 +228,7 @@ eng_split_selector() {
     case "$expr" in
         *,*) eng_die "Compound version expressions such as '$expr' are not supported; use a single selector (e.g. '23', '~23.1', '>=23.1.4' or '23.*')." ;;
     esac
-    printf '%s\t%s\n' "$prov" "$expr"
+    printf '%s\t%s\n' "${prov:-official}" "$expr"
 }
 
 eng_recipe_path() {
@@ -321,6 +325,9 @@ eng_releases() {
     tmp="$(mktemp -d)" || return 1
     local url="$api?per_page=100" page=1 max_pages="${LLVMUP_MAX_RELEASE_PAGES:-5}"
     local files=() rc=0
+    if [ -n "${direct_tag:-}" ]; then
+        url="$api/tags/$direct_tag"
+    fi
     while [ -n "$url" ] && [ "$page" -le "$max_pages" ]; do
         if [[ "$url" != https://api.github.com/* ]]; then
             rm -rf -- "$tmp"
@@ -330,17 +337,26 @@ eng_releases() {
             local why
             why="$(eng_github_failure_reason "$tmp/h$page.txt")"
             rm -rf -- "$tmp"
-            if [ "$provider" = official ] && [ -f "$ENGINE_ROOT/githubreleases.json" ]; then
+            if [ "${intel:-0}" = 0 ] && [ "$provider" = official ] && [ -f "$ENGINE_ROOT/githubreleases.json" ]; then
                 eng_warn "Could not query GitHub releases: $why Using the bundled official release metadata, which may be out of date."
                 jq -c . "$ENGINE_ROOT/githubreleases.json"
                 return
             fi
             eng_die "Could not query $provider releases: $why"
         fi
+        if [ -n "${direct_tag:-}" ]; then
+            jq -ce --arg tag "$direct_tag" 'if .tag_name == $tag then [.] else error("Unexpected tag response") end' "$tmp/p$page.json" || rc=$?
+            rm -rf -- "$tmp"
+            return "$rc"
+        fi
         files+=("$tmp/p$page.json")
         url="$(tr -d '\r' < "$tmp/h$page.txt" | grep -i '^link:' | grep -o '<[^>]*>; rel="next"' | sed 's/^<//; s/>; rel="next"$//' | head -1)"
         page=$((page + 1))
     done
+    if [ "${intel:-0}" = 1 ] && [ -n "$url" ]; then
+        rm -rf -- "$tmp"
+        eng_die "Incomplete release pagination. Increase LLVMUP_MAX_RELEASE_PAGES."
+    fi
     jq -ces 'if all(.[]; type == "array") then add else error("Unexpected release API response") end' "${files[@]}" || rc=$?
     rm -rf -- "$tmp"
     return "$rc"
@@ -549,7 +565,52 @@ eng_resolve_plan() {
         *", $os, "*) ;;
         *) eng_die "Provider '$provider' does not publish toolchains for host '$os' (supported hosts: $hosts)." ;;
     esac
+    local intel=0 direct_tag="" taglist newest="" candidate has_host policy
+    if [ "$provider:$os:$arch" = official:macos:x64 ]; then
+        intel=1
+        [ -z "$target" ] || [ "$target" = x86_64-apple-darwin ] || eng_die "Unsupported Intel target $target"
+        [ -z "$crt$threads" ] || eng_die "MinGW options are incompatible with Darwin"
+        [ "${ENG_OPT_COMPILER:-clang}" = clang ] || eng_die "Expected clang"
+        [ "$ENG_OPT_STRIP" = 0 ] || eng_die "Darwin cannot strip ELF"
+        if [ "$install_mode" != source ]; then
+            [ "${ENG_OPT_PROFILE:-full}" = full ] && [ "${#ENG_OPT_COMPONENTS[@]}" = 0 ] || eng_die "Darwin prebuilt requires full without components"
+        fi
+        if [ -n "$release" ]; then
+            [[ "$release" =~ ^llvmorg-[0-9]+\.[0-9]+\.[0-9]+$ ]] || eng_die "Expected a stable LLVM release tag"
+            eng_version_satisfies "${release#llvmorg-}" "$expr" || eng_die "Version conflicts with --release"
+            direct_tag="$release"
+        elif [[ "${expr#llvmorg-}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            direct_tag="llvmorg-${expr#llvmorg-}"
+        fi
+    elif [ "$install_mode" != prebuilt ]; then
+        eng_die "Provider source mode requires official macOS x64"
+    fi
     releases="$(eng_releases "$provider")" || exit 1
+    if [ "$intel" = 1 ]; then
+        taglist="$(jq -er --arg exact "$direct_tag" '
+          if type != "array" or any(.[]; (.tag_name|type)!="string" or (.assets|type)!="array" or
+            any(.assets[]; (.name|type)!="string") or (.draft // false | type)!="boolean" or (.prerelease // false | type)!="boolean")
+          then error("Incomplete official release catalog") else . end
+          | [ .[] | select(.draft != true and .prerelease != true)
+            | .tag_name | select(test("^llvmorg-[0-9]+[.][0-9]+[.][0-9]+$") and ($exact=="" or .==$exact))]
+          | sort_by(ltrimstr("llvmorg-")|split(".")|map(tonumber)) | reverse | .[]' <<<"$releases")" || eng_die "No stable release for $expr or invalid catalog"
+        while IFS= read -r candidate; do
+            if eng_version_satisfies "${candidate#llvmorg-}" "$expr"; then newest=$candidate; break; fi
+        done <<< "$taglist"
+        [ -n "$newest" ] || eng_die "No matching stable release or invalid expression: $expr"
+        if [ "$install_mode" != prebuilt ] || [ -n "$direct_tag" ]; then release="$newest"; fi
+        has_host="$(jq -r --arg tag "$newest" --slurpfile r "$recipe" '
+          [.[] | select(.tag_name==$tag)] | if length!=1 then error("Ambiguous release") else .[0].assets end
+          | any(.[]; .name as $n | any($r[0].asset_rules.targets["macos:x64"].archive_patterns[]; .pattern as $p | $n|test($p)))' <<<"$releases")" || exit 1
+        policy="$(eng_policy "$ENG_OPT_VERIFY")" || exit 1
+        if [ "$install_mode" != prebuilt ]; then
+            python3 "$ENGINE_ROOT/libexec/darwin.py" selection "$source_profile" "$source_components" "$source_targets" "$source_jobs" "$source_links" >/dev/null || exit 1
+            if [ "$install_mode" = source ] || [ "$has_host" = false ]; then
+                python3 "$ENGINE_ROOT/libexec/darwin.py" plan "$newest" "$policy" "$install_mode" "$source_profile" "$source_components" "$source_targets" "$source_jobs" "$source_links"
+                return
+            fi
+        fi
+    fi
     if [ "$os" != "$(eng_norm_os)" ] && [ -z "${LLVMUP_ASSET_FORMATS:-}" ]; then
         formats='["tar.xz","tar.gz","tar","zip","7z"]'   # portable baseline for other hosts
     else
@@ -575,6 +636,10 @@ eng_resolve_plan() {
         break
     done
     if [ -z "$chosen" ]; then
+        if [ "$intel" = 1 ]; then
+            [ "$has_host" = false ] || eng_die "Host archive available but no compatible extractor"
+            eng_die "No compatible asset for $newest on macOS x64. Opt in with --fallback-to-source."
+        fi
         if [ -z "${LLVMUP_ASSET_FORMATS:-}" ] && [ "$os" = "$(eng_norm_os)" ]; then
             # Distinguish "nothing matches" from "a matching asset exists but nothing here can unpack it".
             local any
@@ -588,7 +653,8 @@ eng_resolve_plan() {
         eng_die "No stable release of provider '$provider' matches '$expr' for $os $arch (crt=${crt:-default})."
     fi
 
-    jq -c --arg p "$provider" --arg os "$os" --arg arch "$arch" --arg target "$target" '
+    local resolved
+    resolved="$(jq -c --arg p "$provider" --arg os "$os" --arg arch "$arch" --arg target "$target" '
         . as $c
         | {
             provider: $p,
@@ -606,7 +672,12 @@ eng_resolve_plan() {
             variant: ($c.variant + {profile: "full"}),
             asset: $c.asset,
             verification_assets: $c.verification_assets
-          }' <<<"$chosen"
+          }' <<<"$chosen")" || exit 1
+    if [ "$intel" = 1 ]; then
+        python3 "$ENGINE_ROOT/libexec/darwin.py" prebuilt "$policy" <<<"$resolved"
+    else
+        printf '%s\n' "$resolved"
+    fi
 }
 
 # ---------------------------------------------------------------------------------------------
@@ -1055,7 +1126,7 @@ eng_write_manifest() {
         --arg now "$(eng_now)" --arg ext "${ENG_EXTRACTOR:-}" --argjson hit "${ENG_CACHE_HIT:-0}" '
         ($p.supported_targets + $d.capabilities.discovered_targets | unique) as $targets
         | {
-            schema: 1, id: $p.canonical_id, install_name: $name, origin: "managed", provider: $p.provider,
+            schema: 1, install_kind:"prebuilt", plan_hash:$p.plan_hash, id: $p.canonical_id, install_name: $name, origin: "managed", provider: $p.provider,
             provider_release: $p.release_tag, provider_revision: $p.revision, llvm_version: $p.llvm_version,
             gcc_version: $p.gcc_version, mingw_version: $p.mingw_version, host: $p.host,
             supported_targets: ([$p.supported_targets[]] + ($d.capabilities.discovered_targets - $p.supported_targets)),
@@ -1307,7 +1378,7 @@ eng_delta() {
               RC: (first_of($w; ["windres"]) // first_of($t; ["llvm-windres", "windres", "llvm-rc"])),
               LD: (first_of($w; ["ld"]) // (if $prov == "official" and ($root | test("^[A-Za-z]:")) then $t["lld-link"] else null end) // first_of($t; ["ld.lld", "lld"]))}
            end) as $tools
-        | ($tools + {WINDRES: (if (($tools.RC // "") | test("windres")) then $tools.RC else null end),
+        | ((if $m.host.os=="macos" then ($tools|del(.LD)) else $tools end) + {WINDRES: (if (($tools.RC // "") | test("windres")) then $tools.RC else null end),
                      PKG_CONFIG: first_of($t; ["pkgconf", "pkg-config"]), LIBCLANG_PATH: $t.libclang,
                      LLVM_CONFIG_PATH: $t["llvm-config"]}) as $rels
         | ($rels | to_entries | map({key, value: abs(.value)})) as $resolved
@@ -1344,6 +1415,7 @@ eng_print_delta() {
             ;;
         github)
             [ -n "${GITHUB_PATH:-}" ] && [ -n "${GITHUB_ENV:-}" ] || eng_die "GITHUB_PATH and GITHUB_ENV are required for github format"
+            jq -e 'all((.prepend_path[],.set[]); test("[\r\n]")|not)' <<<"$d" >/dev/null || eng_die "Invalid multiline environment value"
             # Each GITHUB_PATH line is prepended to PATH: write in reverse to keep the delta's order.
             jq -r '.prepend_path | reverse | .[]' <<<"$d" >> "$GITHUB_PATH"
             jq -r '.set | to_entries[] | select(.key | startswith("_") | not) | "\(.key)=\(.value)"' <<<"$d" >> "$GITHUB_ENV"
@@ -1407,10 +1479,20 @@ ENG_OPT_DEFAULT=0
 VERBOSE=0
 ENG_POSITIONAL=()
 
+install_mode=prebuilt source_profile= source_components= source_targets=X86 source_jobs=auto source_links=auto
 eng_parse_common() {
     ENG_POSITIONAL=()
     while [ $# -gt 0 ]; do
         case "$1" in
+            --from-source|--fallback-to-source)
+                [ "$install_mode" = prebuilt ] || eng_die "Conflicting installation modes"
+                if [ "$1" = --from-source ]; then install_mode=source; else install_mode=auto; fi
+                shift ;;
+            --source-profile) source_profile=${2:?}; shift 2 ;;
+            --source-components) source_components=${2:?}; shift 2 ;;
+            --source-targets) source_targets=${2:?}; shift 2 ;;
+            --source-jobs) source_jobs=${2:?}; shift 2 ;;
+            --source-link-jobs) source_links=${2:?}; shift 2 ;;
             --provider) ENG_OPT_PROVIDER="${2:?--provider requires a value}"; shift 2 ;;
             --release) ENG_OPT_RELEASE="${2:?--release requires a value}"; shift 2 ;;
             --crt) ENG_OPT_CRT="$(printf '%s' "${2:?--crt requires a value}" | tr '[:upper:]' '[:lower:]')"; shift 2 ;;
@@ -1443,10 +1525,18 @@ eng_parse_common() {
             *) ENG_POSITIONAL+=("$1"); shift ;;
         esac
     done
+    if [ "$install_mode" = source ] && { [ -n "$ENG_OPT_PROFILE" ] || [ "${#ENG_OPT_COMPONENTS[@]}" -gt 0 ]; }; then
+        [ -z "$source_profile$source_components" ] || eng_die "Conflicting source selections"
+        source_profile=$ENG_OPT_PROFILE
+        source_components="${ENG_OPT_COMPONENTS[*]}"
+    elif [ "$install_mode" = prebuilt ] && [ "$source_profile$source_components$source_targets$source_jobs$source_links" != X86autoauto ]; then
+        eng_die "Source settings require --from-source or --fallback-to-source"
+    fi
 }
 
 cmd_resolve() {
     eng_parse_common "$@"
+    [ "${#ENG_POSITIONAL[@]}" -le 1 ] || eng_die "Only one version selector is allowed"
     local sel="${ENG_POSITIONAL[0]:-latest}" prov expr split
     if [ "${ENG_OPT_CONFIG:-0}" -eq 1 ]; then
         local cfg
@@ -1467,7 +1557,7 @@ cmd_resolve() {
     case "${ENG_OPT_FORMAT:-tag}" in
         tag) jq -r '.release_tag' <<<"$plan" ;;
         json)
-            jq '{provider, release: .release_tag, version: .release_tag, llvm_version, gcc_version, mingw_version, canonical_id,
+            jq '{install_kind:(.install_kind // "prebuilt"), plan_hash, source_commit, fallback_reason, provider, release: .release_tag, version: .release_tag, llvm_version, gcc_version, mingw_version, canonical_id,
                  asset_name: .asset.name, asset_url: .asset.url, asset_digest: .asset.digest, asset_id: .asset.id,
                  signature_url: (.verification_assets.sig.browser_download_url // ""),
                  checksum_url: (.verification_assets.sha256.browser_download_url // .verification_assets.sha512.browser_download_url // ""),
@@ -1532,6 +1622,7 @@ eng_repair_interrupted() {
 
 cmd_install() (
     eng_parse_common "$@"
+    [ "${#ENG_POSITIONAL[@]}" -le 1 ] || eng_die "Only one version selector is allowed"
     local sel="${ENG_POSITIONAL[0]:-latest}" prov expr split
     split="$(eng_split_selector "$sel" "$ENG_OPT_PROVIDER")" || exit 1
     IFS=$'\t' read -r prov expr <<<"$split"
@@ -1544,7 +1635,7 @@ cmd_install() (
         local COMPONENTS=("${ENG_OPT_COMPONENTS[@]}")
         source "$ENGINE_ROOT/libexec/llvmup-selection.sh"
         llvm_selection_init || exit 1
-        if [ "$LLVM_SELECTION_ENABLED" -eq 1 ]; then
+        if [ "$LLVM_SELECTION_ENABLED" -eq 1 ] && [ "$install_mode" != source ]; then
             [ "$os" = linux ] || eng_die 'Selective installation supports Linux in the Bash engine.'
             [ "${ENG_OPT_EXTRACTOR:-auto}" = auto ] || eng_die 'Selective installation uses the selection engine; omit --extractor.'
         fi
@@ -1554,6 +1645,9 @@ cmd_install() (
     fi
     policy="$(eng_policy "$ENG_OPT_VERIFY")" || exit 1
     plan="$(eng_resolve_plan "$prov" "$expr" "$ENG_OPT_RELEASE" "$ENG_OPT_CRT" "$ENG_OPT_THREADS" "$os" "$arch" "$ENG_OPT_TARGET")" || exit 1
+    if [ -n "${LLVMUP_EXPECTED_PLAN_HASH:-}" ]; then
+        [ "$(jq -r .plan_hash <<<"$plan")" = "$LLVMUP_EXPECTED_PLAN_HASH" ] || eng_die "Resolved installation plan changed"
+    fi
     if [ -n "${locked_entry:-}" ]; then
         jq -e --argjson entry "$locked_entry" '
             .canonical_id == $entry.canonical_id and
@@ -1596,6 +1690,15 @@ cmd_install() (
           rm -f -- "$install_lock/pid"; rmdir -- "$install_lock"' EXIT
     eng_repair_interrupted "$tc" "$name" || exit 1
 
+    if [ "$(jq -r .install_kind <<<"$plan")" = source ]; then
+        [ "$(eng_norm_arch)" = x64 ] || eng_die "Expected native Intel"
+        [ "$name" = "$(jq -r .canonical_id <<<"$plan")" ] || eng_die "Source requires canonical name"
+        [ "$ENG_OPT_FORCE" = 0 ] || eng_die "Use a fresh source prefix"
+        "$ENGINE_ROOT/llvm-build" --darwin-plan "$dest" "$source_jobs" "$source_links" <<<"$plan" || exit $?
+        if [ "$ENG_OPT_DEFAULT" = 1 ]; then llvm-default-set "$name" || exit 1; fi
+        printf '%s\n' "$dest"
+        exit 0
+    fi
     if [ -d "$dest" ] && [ "$ENG_OPT_FORCE" -ne 1 ]; then
         if [ -f "$dest/.llvmup-toolchain.json" ] && jq -e '(.capabilities.compilers // []) | length > 0' "$dest/.llvmup-toolchain.json" >/dev/null 2>&1; then
             if ! jq -e --argjson r "$plan" '.id == $r.canonical_id' "$dest/.llvmup-toolchain.json" >/dev/null 2>&1; then
@@ -1619,16 +1722,25 @@ cmd_install() (
     backup="$install_transaction/previous"
     eng_plan_summary "$plan" "$sel" "$name" "$dest"
     local fetch archive ver
+    eng_event acquisition start
     fetch="$(eng_fetch_asset "$plan" "$work")" || exit 1
     archive="$(jq -er '.path | strings | select(length > 0)' <<<"$fetch")" || exit 1
     ENG_CACHE_HIT="$(jq -r '.cache_hit' <<<"$fetch")"
+    if [ -n "${LLVMUP_REPORT:-}" ]; then
+        wc -c < "$archive" > "$LLVMUP_REPORT/archive-bytes.txt"
+    fi
+    eng_event acquisition end
+    eng_event verification start
     ver="$(eng_verify "$plan" "$archive" "$work" "$policy")" || exit 1
+    eng_event verification end
+    eng_event extraction start
     if [ "$prov" = official ] && [ "$LLVM_SELECTION_ENABLED" -eq 1 ]; then
         python3 "$ENGINE_ROOT/libexec/llvmup-selection.py" extract --archive "$archive" --root "$staging" "${LLVM_SELECTION_ARGS[@]}" || exit 1
         ENG_EXTRACTOR=selection
     else
         eng_extract "$archive" "$staging" "${ENG_OPT_EXTRACTOR:-auto}" || exit 1
     fi
+    eng_event extraction end
     if [ "$prov" = official ]; then llvm_selection_finalize "$staging" || exit 1; fi
     [ -d "$staging/bin" ] || eng_die "Staging directory is missing bin/ for $prov"
 
@@ -1645,11 +1757,21 @@ cmd_install() (
     done < <(jq -r '[.tools.clang, .tools["clang++"], .tools.gcc] | .[] | strings' <<<"$disc")
 
     eng_write_manifest "$staging" "$plan" "$name" "$ver" "$disc" || exit 1
+    local native=0
+    if [ "$prov:$os:$arch" = official:macos:x64 ] && [[ "$(jq -r .asset.url <<<"$plan")" = https://* ]]; then
+        native=1
+        python3 "$ENGINE_ROOT/libexec/darwin.py" smoke "$staging" <<<"$plan" || exit 1
+    fi
 
     if [ -e "$dest" ]; then mv "$dest" "$backup" || eng_die "Cannot move existing installation aside"; fi
     if ! mv "$staging" "$dest"; then
         [ ! -e "$backup" ] || mv "$backup" "$dest"
         eng_die "Failed to publish $dest"
+    fi
+    if [ "$native" = 1 ] && ! python3 "$ENGINE_ROOT/libexec/darwin.py" smoke "$dest" <<<"$plan"; then
+        mv "$dest" "$staging" || exit 1
+        [ ! -e "$backup" ] || mv "$backup" "$dest"
+        eng_die "Published toolchain failed native validation"
     fi
     rm -rf "$backup"
     if [ "$ENG_OPT_DEFAULT" -eq 1 ]; then llvm-default-set "$name" || exit 1; fi

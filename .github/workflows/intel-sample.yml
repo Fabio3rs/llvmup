@@ -1,0 +1,73 @@
+name: Intel installation sample
+on:
+  workflow_call:
+    inputs:
+      scenario:
+        type: string
+        required: true
+      namespace:
+        type: string
+        required: true
+      expected:
+        type: string
+        default: ''
+    outputs:
+      fingerprint:
+        value: ${{ jobs.sample.outputs.fingerprint }}
+      namespace:
+        value: ${{ jobs.sample.outputs.namespace }}
+permissions:
+  contents: read
+jobs:
+  sample:
+    if: github.repository == 'Fabio3rs/llvmup' && github.event_name == 'workflow_dispatch'
+    timeout-minutes: ${{ (inputs.expected == '' && inputs.scenario != 'prebuilt') && 345 || 60 }}
+    runs-on: macos-15-intel
+    outputs:
+      fingerprint: ${{ steps.llvm.outputs.plan-hash }}
+      namespace: ${{ inputs.namespace }}
+    env:
+      SCENARIO: ${{ inputs.scenario }}
+      EXPECTED: ${{ inputs.expected }}
+      LLVMUP_REPORT: ${{ github.workspace }}/intel-report
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Check native host and prepare release snapshot
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 tests/integration/darwin/lab.py doctor
+          python3 tests/integration/darwin/lab.py prepare
+      - uses: ./
+        id: llvm
+        env:
+          LLVMUP_OFFICIAL_RELEASES_FILE: ${{ inputs.scenario == 'fallback' && format('{0}/without-x64.json',runner.temp) || '' }}
+        with:
+          version: '19.1.7'
+          install-mode: ${{ inputs.scenario == 'source' && 'source' || 'auto' }}
+          source-profile: custom
+          source-components: clang,llvm-ar,llvm-ranlib,llvm-strip
+          cache-namespace: ${{ inputs.namespace }}
+          require-cache-hit: ${{ inputs.expected != '' && 'true' || 'false' }}
+      - name: Verify activation and build the consumer
+        env:
+          PREFIX: ${{ steps.llvm.outputs.toolchain-path }}
+          KIND: ${{ steps.llvm.outputs.install-kind }}
+          REASON: ${{ steps.llvm.outputs.fallback-reason }}
+          COMMIT: ${{ steps.llvm.outputs.source-commit }}
+          HASH: ${{ steps.llvm.outputs.plan-hash }}
+          CACHE: ${{ steps.llvm.outputs.cache-status }}
+          VERIFICATION: ${{ steps.llvm.outputs.verification }}
+        run: |
+          cd "$RUNNER_TEMP"
+          python3 "$GITHUB_WORKSPACE/tests/integration/darwin/lab.py" consume
+      - if: always()
+        run: python3 tests/integration/darwin/lab.py summary
+      - if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: ${{ inputs.scenario }}-${{ inputs.expected != '' && 'warm' || 'cold' }}-${{ github.run_attempt }}
+          path: intel-report
+          retention-days: 5

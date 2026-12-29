@@ -9,15 +9,22 @@
 #
 # Requirements: git, cmake, ninja, and a modern C/C++ toolchain.
 
-set -e
+set -eo pipefail
 
 # Source LLVM functions for directory configuration support
 SCRIPT_DIR="$(dirname "$0")"
+if [ "${1:-}" = --darwin-plan ]; then
+    shift
+    exec python3 "$SCRIPT_DIR/libexec/darwin.py" build "$@"
+fi
+if [ "${LLVMUP_IGNORE_CONFIG:-}" = 1 ]; then
+    for setting in "${!LLVM_CONFIG_@}"; do unset "$setting"; done
+fi
 if [ -f "$SCRIPT_DIR/llvm-functions.sh" ]; then
     source "$SCRIPT_DIR/llvm-functions.sh"
 
     # Load configuration if .llvmup-config exists
-    if [ -f ".llvmup-config" ]; then
+    if [ "${LLVMUP_IGNORE_CONFIG:-}" != 1 ] && [ -f ".llvmup-config" ]; then
         llvm-config-load >/dev/null 2>&1 || true
     fi
 fi
@@ -80,6 +87,8 @@ log_info() {
         echo "$*"
     fi
 }
+
+log_warn() { echo "Warning: $*" >&2; }
 
 log_error() {
     echo "Error: $*" >&2
@@ -234,11 +243,10 @@ log_info "Fetching available LLVM release tags..."
 if [ -n "$LLVM_TEST_MODE" ]; then
     tags="${LLVM_TEST_VERSION:-llvmorg-18.1.8}"$'\n'"llvmorg-19.1.0"$'\n'"llvmorg-21.1.0"
 elif ! command -v git >/dev/null 2>&1; then
-    log_info "Git not available, using mock tags for testing"
-    tags="llvmorg-18.1.8"$'\n'"llvmorg-19.1.0"$'\n'"llvmorg-21.1.0"
+    log_error "Git is required to resolve LLVM tags"
+    exit 1
 else
-    # Fetch tags from remote
-    tags=$(git ls-remote --tags "$REPO_URL" | sed 's/.*refs\/tags\///; s/\^{}//' | grep -E '^llvmorg-[0-9]+\.[0-9]+\.[0-9]+$' | sort -Vu 2>/dev/null || echo "llvmorg-18.1.8")
+    tags=$(git ls-remote --tags --refs "$REPO_URL" | awk -F/ '$NF ~ /^llvmorg-[0-9]+[.][0-9]+[.][0-9]+$/ {print $NF}' | sort -t. -k1.9,1n -k2,2n -k3,3n -u)
 fi
 
 if [ -z "$tags" ]; then
@@ -247,7 +255,8 @@ if [ -z "$tags" ]; then
 fi
 
 # Read tags into an array
-readarray -t tagArray <<< "$tags"
+tagArray=()
+while IFS= read -r line; do tagArray+=("$line"); done <<< "$tags"
 
 # Resolve numeric choices and the same version expressions accepted elsewhere.
 select_version() {
@@ -261,7 +270,9 @@ select_version() {
         fi
     else
         local matches=()
-        mapfile -t matches < <(llvm-match-version-list "$input" "${tagArray[@]}" 2>/dev/null)
+        local result line
+        result=$(llvm-match-version-list "$input" "${tagArray[@]}" 2>/dev/null) || return 1
+        while IFS= read -r line; do [ -z "$line" ] || matches+=("$line"); done <<< "$result"
         [ ${#matches[@]} -gt 0 ] || return 1
 
         selectedTag="${matches[0]}"
@@ -380,7 +391,9 @@ else
 fi
 
 if [ "$selective" = true ] && [ "$(git -C "$target_source_dir" config --get core.sparseCheckout || true)" = true ]; then
-    mapfile -t checkout_dirs < <(jq -r '.checkout[]' <<< "$LLVM_SELECTION_JSON")
+    checkout_dirs=()
+    dirs=$(jq -er '.checkout[]' <<< "$LLVM_SELECTION_JSON")
+    while IFS= read -r line; do checkout_dirs+=("$line"); done <<< "$dirs"
     git -C "$target_source_dir" sparse-checkout add "${checkout_dirs[@]}"
 elif [ "$(git -C "$target_source_dir" config --get core.sparseCheckout || true)" = true ]; then
     git -C "$target_source_dir" sparse-checkout disable
@@ -400,20 +413,19 @@ else
             VERIFIED=1
             log_info "Git tag signature verified successfully."
         else
-            log_warning "Git tag signature not found or verification failed for $selectedTag."
+            log_warn "Git tag signature not found or verification failed for $selectedTag."
         fi
     else
-        log_warning "gpg or git not available; cannot verify tag signature for source."
+        log_warn "gpg or git not available; cannot verify tag signature for source."
     fi
 
     if [ "$VERIFIED" -ne 1 ]; then
         if [ -n "$LLVMUP_REQUIRE_VERIFY" ] && { [ "$LLVMUP_REQUIRE_VERIFY" = "1" ] || [ "$LLVMUP_REQUIRE_VERIFY" = "true" ]; }; then
             log_error "No successful verification for source and LLVMUP_REQUIRE_VERIFY is set; aborting."
-            log_verbose "Cleaning up source directory: $target_source_dir"
-            rm -rf "$target_source_dir"
+            # Existing source directories belong to the user.
             exit 1
         else
-            log_warning "No verification available/succeeded for source; proceeding (default policy: warn)."
+            log_warn "No verification available/succeeded for source; proceeding (default policy: warn)."
             log_info "To require verification, set LLVMUP_REQUIRE_VERIFY=1. To skip verification, set LLVMUP_SKIP_VERIFY=1."
         fi
     fi

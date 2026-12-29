@@ -337,3 +337,11 @@ measurement. The manually triggered `action-e2e` workflow enables verbose output
 for installation and cache restoration on Linux, macOS ARM64, and Windows, then
 compiles C/C++ and generates a coverage report. On Linux it also compiles and runs C++23 `std::println`
 with the bundled libc++. No fixed installed-size guarantee applies across releases.
+
+## Intel macOS
+
+Use a native x86_64 runner with Xcode, a macOS SDK, Python 3, jq, curl and tar
+with xz support. Use Git, CMake and Ninja for source builds. No package manager
+changes are needed. Run `python3 tests/integration/darwin/lab.py doctor` from
+a checkout before a long experiment. [Installation modes and CI](INTEL.md)
+cover the separate source selection, cache and diagnostics.

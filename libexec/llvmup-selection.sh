@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # Shared adapters for the optional Python selection engine.
 llvm_selection_init() {
     LLVM_SELECTION_ARGS=()
@@ -47,12 +48,11 @@ llvm_space_snapshot() {
         [ -n "$path" ] || continue
         probe=$path
         while [ ! -e "$probe" ]; do probe=$(dirname -- "$probe"); done
-        df -Pk -- "$probe" >&2 || true
+        df -Pk "$probe" >&2 || true
         [ -e "$path" ] || continue
-        du -sk -- "$path" >&2 || true
+        du -sk "$path" >&2 || true
         if [ -d "$path" ]; then
-            du -k --max-depth=1 -- "$path" 2>/dev/null >&2 || true
-            find "$path" -type f -printf '%s %p\n' 2>/dev/null | sort -nr | head -20 >&2 || true
+            du -k -d 1 "$path" >&2 || true
         fi
     done
     return 0

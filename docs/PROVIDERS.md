@@ -21,6 +21,12 @@ chosen. WinLibs revisions compare numerically (`r10` > `r9`).
 
 ## official — `llvm/llvm-project`
 
+On Intel macOS the default prebuilt mode retains the compatibility filter above.
+With `--fallback-to-source`, the newest matching stable release wins first.
+Only absence of a host archive in a complete catalog permits a build of that
+same tag. A missing extractor, failed download, signature error or invalid
+selection stops installation. See [Intel plans and verification](INTEL.md).
+
 | | |
 | --- | --- |
 | Identity | `llvmorg-X.Y.Z` (canonical id = tag; legacy name kept) |

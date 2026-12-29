@@ -310,9 +310,11 @@ The equivalent PowerShell option is:
 
 ## GitHub Actions
 
-The reusable Action supports Linux, macOS ARM64, and Windows stable prebuilt
-releases. On macOS, use a release with a `macOS-ARM64.tar.xz` asset and the
-default `full` profile; selective prebuilt installation is not supported there.
+The reusable Action installs stable prebuilt releases on Linux, macOS and Windows.
+On macOS use the default `full` profile and an archive matching the runner CPU.
+See [Intel macOS](docs/INTEL.md) for the 19.1.7 X64 package, experimental
+source modes, cache policy and native validation workflow. Selective extraction
+is unavailable on Darwin.
 The Action uses `xcrun` to export `SDKROOT` when a macOS SDK is available. If
 SDK discovery fails, it warns and still exposes tools that do not need the SDK.
 Caching is enabled by default.

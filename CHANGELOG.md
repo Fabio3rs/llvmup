@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Intel macOS
+
+- Add stable official X64 resolution, an opt-in selective source plan and an Intel-only cache with exact restore and validation.
+- Add a manual native SDK and C++23 laboratory with cold and warm jobs.
+- Preserve existing source trees after strict verification failure and replace Bash 4 array readers in the legacy builder.
+
 ### Changed (shell integration weight)
 - `llvm-functions.sh` is now a small loader. Sourcing it defines one stub per public function and the
   directory hook; the implementation lives in `llvmup-core.sh` (installed next to it) and is loaded

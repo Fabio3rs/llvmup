@@ -1410,6 +1410,12 @@ Selective installs (official LLVM):
   --strip                Strip Linux ELF executables
 
 Source builds (official LLVM only):
+  --fallback-to-source   Prefer official Intel macOS packages, build only if absent
+  --source-profile NAME  Selective Intel source profile (custom by default)
+  --source-components LIST  Source tools, comma separated
+  --source-targets X86   Intel LLVM backend
+  --source-jobs N        Compile parallelism, or auto
+  --source-link-jobs N   Link parallelism, or auto
   --from-source          Build LLVM from source instead of installing a prebuilt release
   -c, --cmake-flags "<FLAGS>"  Extra CMake flags (can be repeated)
   --disable-libc-wno-error   Disable LIBC_WNO_ERROR=ON flag
@@ -2324,7 +2330,7 @@ llvm-print-env-exports() {
             printf 'export CC=%q\n' "$llvm_dir/bin/clang"
             printf 'export CXX=%q\n' "$llvm_dir/bin/clang++"
             [ -z "$sdk_root" ] || printf 'export SDKROOT=%q\n' "$sdk_root"
-            if [ -x "$llvm_dir/bin/lld" ]; then
+            if [ "$(uname -s)" != Darwin ] && [ -x "$llvm_dir/bin/lld" ]; then
                 printf 'export LD=%q\n' "$llvm_dir/bin/lld"
             fi
             printf 'export LLVMUP_ACTIVE_VERSION=%q\n' "$version"
@@ -2341,7 +2347,7 @@ llvm-print-env-exports() {
                 printf 'CC=%s\n' "$llvm_dir/bin/clang"
                 printf 'CXX=%s\n' "$llvm_dir/bin/clang++"
                 [ -z "$sdk_root" ] || printf 'SDKROOT=%s\n' "$sdk_root"
-                if [ -x "$llvm_dir/bin/lld" ]; then
+                if [ "$(uname -s)" != Darwin ] && [ -x "$llvm_dir/bin/lld" ]; then
                     printf 'LD=%s\n' "$llvm_dir/bin/lld"
                 fi
                 printf 'LLVMUP_ACTIVE_VERSION=%s\n' "$version"

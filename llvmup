@@ -89,7 +89,7 @@ engine_exec() {
         echo "Error: llvmup provider engine not found at $LLVMUP_ENGINE" >&2
         exit 1
     fi
-    exec bash "$LLVMUP_ENGINE" "$@"
+    exec "$BASH" "$LLVMUP_ENGINE" "$@"
 }
 
 # Explicit provider requests and recipe-specific options use the provider engine.
@@ -97,7 +97,7 @@ needs_provider_engine() {
     local prev="" a
     for a in "$@"; do
         case "$a" in
-            official@*|winlibs@*|llvm-mingw@*|--crt|--release|--target|--compiler|--extractor|--threads) return 0 ;;
+            official@*|winlibs@*|llvm-mingw@*|--fallback-to-source|--source-*|--crt|--release|--target|--compiler|--extractor|--threads) return 0 ;;
         esac
         if [ "$prev" = --provider ]; then return 0; fi
         prev="$a"
@@ -172,7 +172,7 @@ case "${1:-}" in
         if [ "${2:-}" = --remote ] && [ "${3:-}" = --provider ]; then engine_exec list-remote "${@:4}"; fi
         if [ "${2:-}" = --json ]; then engine_exec list --json; fi
         ;;
-    winlibs@*|llvm-mingw@*)
+    official@*|winlibs@*|llvm-mingw@*|--fallback-to-source)
         engine_exec install "$@"
         ;;
 esac
@@ -630,6 +630,7 @@ Commands:
   help             Show this help message
 
 Install Options:
+  --fallback-to-source  Allow official macOS Intel source when no host archive exists
   --from-source    Build LLVM from source instead of installing a pre-built release
   -c, --cmake-flags "<FLAGS>"  Pass additional CMake flags (can be repeated)
   -n, --name <NAME>           Custom name for installation (e.g., 21.1.0-debug)
