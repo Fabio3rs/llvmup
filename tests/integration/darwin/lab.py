@@ -102,7 +102,7 @@ def doctor():
             if not path:
                 check(name in ("xz","gh","gpg","zstd"),"Provide "+name+" on PATH")
                 continue
-            info["tools"][name]=[path,run(path,"--version",optional=True)[:180]]
+            info["tools"][name]=[path,run(path,"-version" if name in ("lipo","otool") else "--version",optional=True)[:180]]
         info["developer"]=run("xcode-select","-p")
         info["xcode"]=run("xcodebuild","-version")
         info["sdk"]=sdk()

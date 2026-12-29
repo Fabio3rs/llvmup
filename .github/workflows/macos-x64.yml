@@ -35,6 +35,7 @@ jobs:
         id: fixture
         env:
           LLVMUP_OFFICIAL_RELEASES_FILE: ${{ runner.temp }}/llvmup-action-releases.json
+          LLVMUP_ALLOW_FILE_URLS: '1'
         with:
           version: '20.1.8'
           cache: 'false'
