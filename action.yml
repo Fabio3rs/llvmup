@@ -7,6 +7,30 @@ branding:
   color: blue
 
 inputs:
+  install-mode:
+    description: prebuilt, auto or source on official Intel macOS
+    default: "prebuilt"
+  source-profile:
+    description: Selective source profile
+    default: ""
+  source-components:
+    description: Comma or space separated source components
+    default: ""
+  source-targets:
+    description: LLVM backend for Intel source
+    default: "X86"
+  source-jobs:
+    description: Positive compile concurrency or auto
+    default: "auto"
+  source-link-jobs:
+    description: Positive link concurrency or auto
+    default: "auto"
+  cache-namespace:
+    description: Intel cache namespace
+    default: "default"
+  require-cache-hit:
+    description: Require an exact Intel cache hit
+    default: "false"
   version:
     description: LLVM version expression, such as latest, 22.1.8, llvmorg-22.1.8, or ~22.1
     required: false
@@ -65,30 +89,45 @@ inputs:
     default: auto
 
 outputs:
+  install-kind:
+    description: install-kind for the resolved installation
+    value: ${{ steps.intel.outputs.install-kind || 'prebuilt' }}
+  fallback-reason:
+    description: fallback-reason for the resolved installation
+    value: ${{ steps.intel.outputs.fallback-reason }}
+  source-commit:
+    description: source-commit for the resolved installation
+    value: ${{ steps.intel.outputs.source-commit }}
+  cache-status:
+    description: cache-status for the resolved installation
+    value: ${{ steps.checked.outputs.cache-status || (inputs.cache != 'true' && 'off' || steps.provider-cache.outputs.cache-hit == 'true' && 'hit' || 'miss') }}
+  plan-hash:
+    description: plan-hash for the resolved installation
+    value: ${{ steps.intel.outputs.plan-hash }}
   version:
     description: Exact upstream release tag selected by llvmup
-    value: ${{ steps.provider-resolve-unix.outputs.release || steps.provider-resolve-windows.outputs.release }}
+    value: ${{ steps.intel.outputs.release || steps.provider-resolve-unix.outputs.release || steps.provider-resolve-windows.outputs.release }}
   llvm-path:
     description: Absolute path to the installed toolchain
     value: ${{ steps.provider-activate-unix.outputs.toolchain-path || steps.provider-activate-windows.outputs.toolchain-path }}
   cache-hit:
     description: Whether an exact toolchain cache entry was restored
-    value: ${{ steps.provider-cache.outputs.cache-hit || 'false' }}
+    value: ${{ steps.checked.outputs.cache-hit || steps.provider-cache.outputs.cache-hit || 'false' }}
   verification:
     description: Verification methods recorded for the installed toolchain
     value: ${{ steps.provider-activate-unix.outputs.verification || steps.provider-activate-windows.outputs.verification }}
   provider:
     description: Provider of the installed toolchain
-    value: ${{ steps.provider-resolve-unix.outputs.provider || steps.provider-resolve-windows.outputs.provider }}
+    value: ${{ steps.intel.outputs.provider || steps.provider-resolve-unix.outputs.provider || steps.provider-resolve-windows.outputs.provider }}
   release:
     description: Exact upstream release tag selected by llvmup
-    value: ${{ steps.provider-resolve-unix.outputs.release || steps.provider-resolve-windows.outputs.release }}
+    value: ${{ steps.intel.outputs.release || steps.provider-resolve-unix.outputs.release || steps.provider-resolve-windows.outputs.release }}
   llvm-version:
     description: LLVM compiler version in the selected release
-    value: ${{ steps.provider-resolve-unix.outputs.llvm-version || steps.provider-resolve-windows.outputs.llvm-version }}
+    value: ${{ steps.intel.outputs.llvm-version || steps.provider-resolve-unix.outputs.llvm-version || steps.provider-resolve-windows.outputs.llvm-version }}
   toolchain-id:
     description: Canonical LLVMUP toolchain identity
-    value: ${{ steps.provider-resolve-unix.outputs.toolchain-id || steps.provider-resolve-windows.outputs.toolchain-id }}
+    value: ${{ steps.intel.outputs.toolchain-id || steps.provider-resolve-unix.outputs.toolchain-id || steps.provider-resolve-windows.outputs.toolchain-id }}
   toolchain-path:
     description: Absolute path to the installed toolchain
     value: ${{ steps.provider-activate-unix.outputs.toolchain-path || steps.provider-activate-windows.outputs.toolchain-path }}
@@ -100,13 +139,21 @@ runs:
       if: runner.os != 'Linux' && runner.os != 'macOS' && runner.os != 'Windows'
       shell: bash
       run: |
-        echo "llvmup's composite action supports Linux, macOS ARM64, and Windows runners." >&2
+        echo "llvmup's composite action supports Linux, macOS, and Windows runners." >&2
         exit 1
 
     - name: Validate inputs
       id: request
       shell: bash
       env:
+        INPUT_INSTALL_MODE: ${{ inputs.install-mode }}
+        INPUT_SOURCE_PROFILE: ${{ inputs.source-profile }}
+        INPUT_SOURCE_COMPONENTS: ${{ inputs.source-components }}
+        INPUT_SOURCE_TARGETS: ${{ inputs.source-targets }}
+        INPUT_SOURCE_JOBS: ${{ inputs.source-jobs }}
+        INPUT_SOURCE_LINK_JOBS: ${{ inputs.source-link-jobs }}
+        INPUT_CACHE_NAMESPACE: ${{ inputs.cache-namespace }}
+        INPUT_REQUIRE_CACHE_HIT: ${{ inputs.require-cache-hit }}
         INPUT_CACHE: ${{ inputs.cache }}
         INPUT_PROVIDER: ${{ inputs.provider }}
         INPUT_EXTRACTOR: ${{ inputs.extractor }}
@@ -118,6 +165,19 @@ runs:
         provider="$(printf '%s' "$INPUT_PROVIDER" | tr '[:upper:]' '[:lower:]')"
         case "$provider" in official|winlibs|llvm-mingw) ;; *) echo "Unknown provider." >&2; exit 1 ;; esac
         case "$INPUT_EXTRACTOR" in auto|7z|tar|zip|python) ;; *) echo "Unknown extractor." >&2; exit 1 ;; esac
+        intel=false
+        if [ "$RUNNER_OS:$RUNNER_ARCH:$provider" = macOS:X64:official ]; then intel=true; fi
+        case "$INPUT_INSTALL_MODE" in prebuilt|auto|source) ;; *) exit 1 ;; esac
+        case "$INPUT_REQUIRE_CACHE_HIT" in true) [ "$INPUT_CACHE" = true ] && [ "$INPUT_VERIFY" != strict ] || exit 1 ;; false) ;; *) exit 1 ;; esac
+        [[ "$INPUT_CACHE_NAMESPACE" =~ ^[a-zA-Z0-9._-]{1,80}$ ]] || exit 1
+        if [ "$INPUT_INSTALL_MODE" = prebuilt ]; then
+          [ "$INPUT_SOURCE_PROFILE$INPUT_SOURCE_COMPONENTS" = "" ] && [ "$INPUT_SOURCE_TARGETS:$INPUT_SOURCE_JOBS:$INPUT_SOURCE_LINK_JOBS" = X86:auto:auto ] || exit 1
+        fi
+        if [ "$intel" = false ] && [ "$INPUT_INSTALL_MODE:$INPUT_REQUIRE_CACHE_HIT:$INPUT_CACHE_NAMESPACE" != prebuilt:false:default ]; then
+          echo "These settings require official Intel macOS" >&2
+          exit 1
+        fi
+        printf 'intel=%s\n' "$intel" >> "$GITHUB_OUTPUT"
         printf 'provider=%s\n' "$provider" >> "$GITHUB_OUTPUT"
 
     - name: Install llvmup CLI
@@ -152,7 +212,7 @@ runs:
         "LLVMUP_DISABLE_AUTOACTIVATE=1" | Add-Content -Path $env:GITHUB_ENV
 
     - name: Resolve Unix component selection
-      if: (runner.os == 'Linux' || runner.os == 'macOS')
+      if: steps.request.outputs.intel != 'true' && (runner.os == 'Linux' || runner.os == 'macOS')
       id: selection-linux
       shell: bash
       env:
@@ -205,7 +265,7 @@ runs:
         Write-LlvmSpaceSnapshot -Label 'before cache restore' -Paths @((Join-Path $env:RUNNER_TEMP 'llvmup-data')) -Enabled $true
 
     - name: Resolve provider release on Unix
-      if: (runner.os == 'Linux' || runner.os == 'macOS')
+      if: steps.request.outputs.intel != 'true' && (runner.os == 'Linux' || runner.os == 'macOS')
       id: provider-resolve-unix
       shell: bash
       env:
@@ -264,7 +324,7 @@ runs:
           Add-Content -Path $env:GITHUB_OUTPUT
 
     - name: Restore provider toolchain cache
-      if: inputs.cache == 'true'
+      if: inputs.cache == 'true' && steps.request.outputs.intel != 'true'
       id: provider-cache
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
@@ -273,7 +333,7 @@ runs:
         key: llvmup-provider-v3-${{ steps.selection-linux.outputs.key || steps.selection-windows.outputs.key }}-${{ steps.request.outputs.provider }}-${{ runner.os }}-${{ runner.arch }}-${{ inputs.verify }}-${{ steps.provider-resolve-unix.outputs.toolchain-id || steps.provider-resolve-windows.outputs.toolchain-id }}-${{ steps.provider-resolve-unix.outputs.asset-key || steps.provider-resolve-windows.outputs.asset-key }}
 
     - name: Install or validate provider toolchain on Unix
-      if: (runner.os == 'Linux' || runner.os == 'macOS')
+      if: steps.request.outputs.intel != 'true' && (runner.os == 'Linux' || runner.os == 'macOS')
       shell: bash
       env:
         LLVMUP_IGNORE_CONFIG: '1'
@@ -333,12 +393,60 @@ runs:
         & (Join-Path $env:GITHUB_ACTION_PATH 'llvmup.cmd') install @cliArgs
         if ($LASTEXITCODE -ne 0) { throw "llvmup install failed with exit code $LASTEXITCODE" }
 
+    - name: Plan Intel installation
+      if: steps.request.outputs.intel == 'true'
+      id: intel
+      shell: /bin/bash --noprofile --norc -eo pipefail {0}
+      env:
+        INPUT_INSTALL_MODE: ${{ inputs.install-mode }}
+        INPUT_SOURCE_PROFILE: ${{ inputs.source-profile }}
+        INPUT_SOURCE_COMPONENTS: ${{ inputs.source-components }}
+        INPUT_SOURCE_TARGETS: ${{ inputs.source-targets }}
+        INPUT_SOURCE_JOBS: ${{ inputs.source-jobs }}
+        INPUT_SOURCE_LINK_JOBS: ${{ inputs.source-link-jobs }}
+        INPUT_CACHE_NAMESPACE: ${{ inputs.cache-namespace }}
+        INPUT_REQUIRE_CACHE_HIT: ${{ inputs.require-cache-hit }}
+        INPUT_VERSION: ${{ inputs.version }}
+        INPUT_RELEASE: ${{ inputs.release }}
+        INPUT_PROFILE: ${{ inputs.profile }}
+        INPUT_COMPONENTS: ${{ inputs.components }}
+        INPUT_STRIP: ${{ inputs.strip }}
+        INPUT_VERBOSE: ${{ inputs.verbose }}
+        INPUT_VERIFY: ${{ inputs.verify }}
+        INPUT_CACHE: ${{ inputs.cache }}
+        INPUT_TARGET: ${{ inputs.target }}
+        INPUT_COMPILER: ${{ inputs.compiler }}
+        INPUT_CRT: ${{ inputs.crt }}
+        INPUT_EXTRACTOR: ${{ inputs.extractor }}
+        GITHUB_TOKEN: ${{ inputs.github-token || github.token }}
+      run: python3 "$GITHUB_ACTION_PATH/libexec/intel_action.py" plan
+
+    - name: Restore exact Intel prefix
+      if: steps.intel.outputs.cache == 'true'
+      id: restored
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      with:
+        key: ${{ steps.intel.outputs.key }}
+        path: ~/.cache/llvmup-ci/${{ steps.intel.outputs.key }}
+
+    - name: Validate Intel cache or install
+      if: steps.request.outputs.intel == 'true'
+      id: checked
+      shell: /bin/bash --noprofile --norc -eo pipefail {0}
+      env:
+        HIT: ${{ steps.restored.outputs.cache-hit }}
+        MATCHED: ${{ steps.restored.outputs.cache-matched-key }}
+        GITHUB_TOKEN: ${{ inputs.github-token || github.token }}
+        GH_TOKEN: ${{ inputs.github-token || github.token }}
+      run: python3 "$GITHUB_ACTION_PATH/libexec/intel_action.py" install
+
     - name: Activate provider toolchain on Unix
       if: (runner.os == 'Linux' || runner.os == 'macOS')
       id: provider-activate-unix
       shell: bash
       env:
-        TOOLCHAIN_ID: ${{ steps.provider-resolve-unix.outputs.toolchain-id }}
+        LLVMUP_IGNORE_CONFIG: '1'
+        TOOLCHAIN_ID: ${{ steps.intel.outputs.toolchain-id || steps.provider-resolve-unix.outputs.toolchain-id }}
         INPUT_TARGET: ${{ inputs.target }}
         INPUT_COMPILER: ${{ inputs.compiler }}
       run: |
@@ -350,6 +458,18 @@ runs:
         root="$(llvmup where "$TOOLCHAIN_ID")"
         verification="$(jq -r '(.verification.methods // ["unverified"]) | if type == "array" then join("+") else . end' "$root/.llvmup-toolchain.json" 2>/dev/null || printf unverified)"
         printf 'toolchain-path=%s\nverification=%s\n' "$root" "$verification" >> "$GITHUB_OUTPUT"
+
+        if [ -n "${LLVMUP_REPORT:-}" ]; then
+          python3 "$GITHUB_ACTION_PATH/libexec/darwin.py" event activation end
+          python3 "$GITHUB_ACTION_PATH/libexec/darwin.py" event save start
+        fi
+
+    - name: Save validated Intel prefix
+      if: steps.intel.outputs.cache == 'true' && steps.checked.outputs.cache-status == 'miss'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      with:
+        key: ${{ steps.intel.outputs.key }}
+        path: ~/.cache/llvmup-ci/${{ steps.intel.outputs.key }}
 
     - name: Activate provider toolchain on Windows
       if: runner.os == 'Windows'

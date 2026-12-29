@@ -21,6 +21,10 @@ RECIPES_DIR="$ENGINE_ROOT/libexec/recipes"
 
 ENGINE_QUIET="${LLVMUP_QUIET:-0}"
 
+eng_event() {
+    [ -z "${LLVMUP_REPORT:-}" ] || python3 "$ENGINE_ROOT/libexec/darwin.py" event "$@"
+}
+
 eng_err() { printf 'Error: %s\n' "$*" >&2; }
 eng_warn() { printf 'Warning: %s\n' "$*" >&2; }
 eng_info() { [ "$ENGINE_QUIET" = 1 ] || printf '%s\n' "$*" >&2; }
@@ -1716,16 +1720,22 @@ cmd_install() (
     backup="$install_transaction/previous"
     eng_plan_summary "$plan" "$sel" "$name" "$dest"
     local fetch archive ver
+    eng_event acquisition start
     fetch="$(eng_fetch_asset "$plan" "$work")" || exit 1
     archive="$(jq -er '.path | strings | select(length > 0)' <<<"$fetch")" || exit 1
     ENG_CACHE_HIT="$(jq -r '.cache_hit' <<<"$fetch")"
+    eng_event acquisition end
+    eng_event verification start
     ver="$(eng_verify "$plan" "$archive" "$work" "$policy")" || exit 1
+    eng_event verification end
+    eng_event extraction start
     if [ "$prov" = official ] && [ "$LLVM_SELECTION_ENABLED" -eq 1 ]; then
         python3 "$ENGINE_ROOT/libexec/llvmup-selection.py" extract --archive "$archive" --root "$staging" "${LLVM_SELECTION_ARGS[@]}" || exit 1
         ENG_EXTRACTOR=selection
     else
         eng_extract "$archive" "$staging" "${ENG_OPT_EXTRACTOR:-auto}" || exit 1
     fi
+    eng_event extraction end
     if [ "$prov" = official ]; then llvm_selection_finalize "$staging" || exit 1; fi
     [ -d "$staging/bin" ] || eng_die "Staging directory is missing bin/ for $prov"
 

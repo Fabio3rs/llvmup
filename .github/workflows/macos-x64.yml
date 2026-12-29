@@ -7,6 +7,9 @@ on:
         default: doctor
   workflow_dispatch:
     inputs:
+      namespace:
+        type: string
+        default: lab
       mode:
         type: choice
         default: doctor
@@ -22,12 +25,14 @@ jobs:
     runs-on: macos-15-intel
     timeout-minutes: 15
     env:
+      NAMESPACE: ${{ inputs.namespace || 'lab' }}
       LLVMUP_REPORT: ${{ github.workspace }}/intel-report
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
       - run: |
+          [[ "$NAMESPACE" =~ ^[a-zA-Z0-9._-]{1,32}$ ]]
           /bin/bash --version
           python3 tests/integration/darwin/lab.py doctor
           python3 tests/integration/action_fixture.py
@@ -55,5 +60,65 @@ jobs:
         if: always()
         with:
           name: doctor-${{ github.run_attempt }}
+          path: intel-report
+          retention-days: 5
+  binary-cold:
+    needs: doctor
+    if: inputs.mode == 'all' || inputs.mode == 'prebuilt'
+    uses: ./.github/workflows/intel-sample.yml
+    with:
+      scenario: prebuilt
+      namespace: ${{ inputs.namespace || 'lab' }}-${{ github.run_id }}-${{ github.run_attempt }}-binary
+  binary-warm:
+    needs: binary-cold
+    uses: ./.github/workflows/intel-sample.yml
+    with:
+      scenario: prebuilt
+      namespace: ${{ needs.binary-cold.outputs.namespace }}
+      expected: ${{ needs.binary-cold.outputs.fingerprint }}
+  source-cold:
+    needs: doctor
+    if: inputs.mode == 'all' || inputs.mode == 'source' || inputs.mode == 'fallback'
+    uses: ./.github/workflows/intel-sample.yml
+    with:
+      scenario: ${{ inputs.mode == 'source' && 'source' || 'fallback' }}
+      namespace: ${{ inputs.namespace || 'lab' }}-${{ github.run_id }}-${{ github.run_attempt }}-source
+  source-warm:
+    needs: source-cold
+    uses: ./.github/workflows/intel-sample.yml
+    with:
+      scenario: ${{ inputs.mode == 'fallback' && 'fallback' || 'source' }}
+      namespace: ${{ needs.source-cold.outputs.namespace }}
+      expected: ${{ needs.source-cold.outputs.fingerprint }}
+
+  fallback-warm:
+    needs: source-cold
+    if: inputs.mode == 'all'
+    uses: ./.github/workflows/intel-sample.yml
+    with:
+      scenario: fallback
+      namespace: ${{ needs.source-cold.outputs.namespace }}
+      expected: ${{ needs.source-cold.outputs.fingerprint }}
+  report:
+    if: always() && github.repository == 'Fabio3rs/llvmup'
+    needs: [doctor, binary-cold, binary-warm, source-cold, source-warm, fallback-warm]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53
+        with:
+          path: samples
+      - if: always()
+        env:
+          MODE: ${{ inputs.mode }}
+          RESULTS: ${{ toJSON(needs) }}
+        run: python3 tests/integration/darwin/report.py
+      - if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: report-${{ github.run_attempt }}
           path: intel-report
           retention-days: 5
