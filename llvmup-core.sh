@@ -1410,6 +1410,12 @@ Selective installs (official LLVM):
   --strip                Strip Linux ELF executables
 
 Source builds (official LLVM only):
+  --fallback-to-source   Prefer official Intel macOS packages, build only if absent
+  --source-profile NAME  Selective Intel source profile (custom by default)
+  --source-components LIST  Source tools, comma separated
+  --source-targets X86   Intel LLVM backend
+  --source-jobs N        Compile parallelism, or auto
+  --source-link-jobs N   Link parallelism, or auto
   --from-source          Build LLVM from source instead of installing a prebuilt release
   -c, --cmake-flags "<FLAGS>"  Extra CMake flags (can be repeated)
   --disable-libc-wno-error   Disable LIBC_WNO_ERROR=ON flag

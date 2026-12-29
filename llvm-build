@@ -422,7 +422,6 @@ else
     if [ "$VERIFIED" -ne 1 ]; then
         if [ -n "$LLVMUP_REQUIRE_VERIFY" ] && { [ "$LLVMUP_REQUIRE_VERIFY" = "1" ] || [ "$LLVMUP_REQUIRE_VERIFY" = "true" ]; }; then
             log_error "No successful verification for source and LLVMUP_REQUIRE_VERIFY is set; aborting."
-            log_verbose "Cleaning up source directory: $target_source_dir"
             # Existing source directories belong to the user.
             exit 1
         else

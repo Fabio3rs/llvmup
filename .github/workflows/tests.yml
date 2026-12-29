@@ -46,7 +46,7 @@ jobs:
         cd ..
         rm -rf bats-core
         # Add to PATH
-        echo "$HOME/.local/bin" >> $GITHUB_PATH
+        echo "$HOME/.local/bin" >> "$GITHUB_PATH"
         # Verify installation
         echo "Verifying BATS installation..."
         which bats || echo "BATS not found in PATH"
@@ -63,6 +63,9 @@ jobs:
 
     - name: Test selective installation engine
       run: python3 tests/unit/test_selection.py
+
+    - name: Test Intel plans offline
+      run: python3 tests/unit/test_darwin.py
 
     - name: Run Bats tests
       run: bats --verbose-run --timing tests/unit tests/integration

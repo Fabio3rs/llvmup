@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # Shared adapters for the optional Python selection engine.
 llvm_selection_init() {
     LLVM_SELECTION_ARGS=()

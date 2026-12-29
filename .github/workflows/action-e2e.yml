@@ -37,6 +37,9 @@ concurrency:
 
 jobs:
   intel:
+    permissions:
+      contents: read
+      actions: read
     if: inputs.intel != 'off' && inputs.intel != ''
     uses: ./.github/workflows/macos-x64.yml
     with:

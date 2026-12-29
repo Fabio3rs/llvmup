@@ -9,7 +9,6 @@ from pathlib import Path
 import platform
 import re
 import shutil
-import stat
 import subprocess
 import sys
 import tempfile
@@ -49,11 +48,28 @@ def file_hash(path):
 def environment():
     if platform.system() != "Darwin":
         return {"cross": True}
+    deploy = os.getenv("MACOSX_DEPLOYMENT_TARGET") or "15.0"
+    require(
+        re.fullmatch(r"[0-9]+[.][0-9]+(?:[.][0-9]+)?", deploy),
+        "Invalid deployment target",
+    )
+    sdk = output(
+        "/bin/bash",
+        "-c",
+        'source "$1/llvm-functions.sh"; llvm-macos-sdk-root',
+        "sdk",
+        HERE.parent,
+    )
+    require(Path(sdk, "usr/include/stdio.h").is_file(), "No usable macOS SDK")
     return dict(
         os=platform.mac_ver()[0],
         xcode=output("xcodebuild", "-version"),
-        sdk=output("xcrun", "--sdk", "macosx", "--show-sdk-version"),
-        deployment=os.getenv("MACOSX_DEPLOYMENT_TARGET") or "15.0",
+        sdk=output("xcrun", "--sdk", sdk, "--show-sdk-version"),
+        sdk_build=output("xcrun", "--sdk", sdk, "--show-sdk-build-version"),
+        compiler=output("xcrun", "--sdk", "macosx", "clang", "--version").splitlines()[
+            0
+        ],
+        deployment=deploy,
     )
 
 
@@ -67,6 +83,7 @@ def finish(plan, policy):
             for p in (
                 "darwin.py",
                 "recipes/official.json",
+                "recipes/llvm-release-keys.asc",
                 "sh/llvmup-engine.sh",
                 "llvmup-components.json",
                 "llvmup-selection.py",
@@ -74,6 +91,8 @@ def finish(plan, policy):
             )
         },
     )
+    if os.getenv("LLVMUP_RELEASE_KEYS_FILE"):
+        plan["trusted_keys"] = file_hash(Path(os.environ["LLVMUP_RELEASE_KEYS_FILE"]))
     plan["plan_hash"] = digest(plan)
     return plan
 
@@ -116,6 +135,8 @@ def source(tag, policy, mode, *args):
     triple = "x86_64-apple-darwin"
     options = dict(
         CMAKE_BUILD_TYPE="Release",
+        CMAKE_C_FLAGS_RELEASE="-O2 -DNDEBUG",
+        CMAKE_CXX_FLAGS_RELEASE="-O2 -DNDEBUG",
         CMAKE_OSX_ARCHITECTURES="x86_64",
         LLVM_TARGETS_TO_BUILD="X86",
         LLVM_ENABLE_PROJECTS=";".join(s["projects"]),
@@ -128,7 +149,7 @@ def source(tag, policy, mode, *args):
         CMAKE_CXX_FLAGS="-march=x86-64",
     )
     for key in (
-        "LLVM_ENABLE_ASSERTIONS LLVM_INCLUDE_TESTS LLVM_INCLUDE_EXAMPLES LLVM_INCLUDE_BENCHMARKS LLVM_INCLUDE_DOCS LLVM_ENABLE_LTO LLVM_ENABLE_ZLIB LLVM_ENABLE_ZSTD LLVM_ENABLE_LIBXML2 LLVM_ENABLE_TERMINFO LLVM_ENABLE_LIBEDIT LLVM_ENABLE_LIBPFM COMPILER_RT_BUILD_SANITIZERS COMPILER_RT_BUILD_XRAY COMPILER_RT_BUILD_LIBFUZZER COMPILER_RT_BUILD_MEMPROF"
+        "LLVM_ENABLE_ASSERTIONS LLVM_INCLUDE_TESTS LLVM_INCLUDE_EXAMPLES LLVM_INCLUDE_BENCHMARKS LLVM_INCLUDE_DOCS LLVM_ENABLE_LTO LLVM_ENABLE_ZLIB LLVM_ENABLE_ZSTD LLVM_ENABLE_LIBXML2 LLVM_ENABLE_LIBEDIT LLVM_ENABLE_LIBPFM COMPILER_RT_BUILD_SANITIZERS COMPILER_RT_BUILD_XRAY COMPILER_RT_BUILD_LIBFUZZER COMPILER_RT_BUILD_MEMPROF COMPILER_RT_BUILD_GWP_ASAN COMPILER_RT_BUILD_ORC"
     ).split():
         options[key] = "OFF"
     for family in "IOS MACCATALYST WATCHOS TVOS XROS".split():
@@ -164,6 +185,12 @@ def source(tag, policy, mode, *args):
 
 def prebuilt(policy):
     p = json.load(sys.stdin)
+    # GitHub updates download counts on each request.
+    for item in p["verification_assets"].values():
+        if item:
+            for key in list(item):
+                if key not in ("name", "id", "browser_download_url", "digest", "size"):
+                    del item[key]
     p.update(
         install_kind="prebuilt",
         fallback_reason="",
@@ -338,6 +365,16 @@ def validate(root, p, seal=False):
         and all(s[k] == v for k, v in p["selection"].items()),
         "Selection or verification mismatch",
     )
+    require(
+        m["origin"] == ("source" if p["install_kind"] == "source" else "managed"),
+        "Invalid installation origin",
+    )
+    for tool in m["tools"].values():
+        if isinstance(tool, str) and tool:
+            require(
+                root.resolve() in (root / tool).resolve(strict=True).parents,
+                "Invalid manifest path",
+            )
     if p["install_kind"] == "source":
         require(
             m["source_commit"] == p["source_commit"]
@@ -379,16 +416,32 @@ def signature(repo, p, tmp):
     if policy == "skip":
         return v
     if p["tag_object"] != p["source_commit"] and shutil.which("gpg"):
-        home = Path(tmp) / "gnupg"
-        home.mkdir(mode=0o700)
+        home = Path(tempfile.mkdtemp(prefix="llvmup-gpg-"))
+
         env = dict(os.environ, GNUPGHOME=str(home))
-        keys = env.get("LLVMUP_RELEASE_KEYS_FILE")
-        if keys:
-            output("gpg", "--batch", "--import", keys, env=env)
-        r = subprocess.run(
-            [*git, "verify-tag", "--raw", tag], env=env, text=True, capture_output=True
+        keys = (
+            env.get("LLVMUP_RELEASE_KEYS_FILE")
+            or HERE / "recipes/llvm-release-keys.asc"
         )
+        try:
+            output(
+                "gpg", "--batch", "--no-autostart", "--quiet", "--import", keys, env=env
+            )
+            r = subprocess.run(
+                [*git, "-c", "gpg.program=gpg", "verify-tag", "--raw", tag],
+                env=env,
+                text=True,
+                capture_output=True,
+            )
+        finally:
+            shutil.rmtree(home, ignore_errors=True)
         match = re.search(r"\[GNUPG:\] VALIDSIG ([A-F0-9]+)", r.stderr)
+        require(
+            not re.search(
+                r"\[GNUPG:\] (BADSIG|EXPSIG|EXPKEYSIG|REVKEYSIG|NODATA)", r.stderr
+            ),
+            "Invalid LLVM tag signature",
+        )
         if r.returncode == 0 and match and keys:
             v.update(
                 gpg="valid",
@@ -405,13 +458,78 @@ def signature(repo, p, tmp):
         )
     require(
         policy != "strict",
-        "Strict source verification requires a signed tag and trusted LLVMUP_RELEASE_KEYS_FILE",
+        "strict source verification requires a signed tag from a trusted LLVM key",
     )
     print(
         "Warning: Git tag unauthenticated. Only the resolved commit was checked.",
         file=sys.stderr,
     )
     return v
+
+
+def record_cmake(build):
+    report = os.getenv("LLVMUP_REPORT")
+    if not report:
+        return
+    for directory in (
+        build,
+        build / "runtimes/builtins-bins",
+        build / "runtimes/runtimes-bins",
+    ):
+        cache = directory / "CMakeCache.txt"
+        if cache.exists():
+            lines = [
+                line
+                for line in cache.read_text().splitlines()
+                if line.startswith(
+                    (
+                        "CMAKE_OSX_",
+                        "LLVM_TARGETS_",
+                        "LLVM_ENABLE_",
+                        "LLVM_PARALLEL_",
+                        "COMPILER_RT_ENABLE_",
+                        "DARWIN_osx",
+                        "LLVM_DISTRIBUTION_",
+                        "CMAKE_BUILD_TYPE:",
+                    )
+                )
+            ]
+            (Path(report) / (directory.name + "-cache.txt")).write_text(
+                "\n".join(lines)
+            )
+        log = directory / "CMakeFiles/CMakeConfigureLog.yaml"
+        if log.exists():
+            (Path(report) / (directory.name + "-CMakeConfigureLog.yaml")).write_text(
+                log.read_text(errors="replace")[-60000:]
+            )
+
+
+def run_cmake(args, build):
+    import collections
+
+    tail = collections.deque(maxlen=60)
+    first = None
+    try:
+        with subprocess.Popen(
+            args,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            errors="replace",
+        ) as proc:
+            for line in proc.stdout:
+                if not first and re.search(r"FAILED:|error:|CMake Error", line):
+                    first = line
+                tail.append(line)
+                print(line, end="", flush=True)
+            if proc.wait():
+                raise subprocess.CalledProcessError(proc.returncode, args)
+    finally:
+        if os.getenv("LLVMUP_REPORT"):
+            path = Path(os.environ["LLVMUP_REPORT"]) / "ninja-tail.log"
+            with path.open("a") as f:
+                f.writelines([first or "", *tail])
+            record_cmake(build)
 
 
 def build(dest, jobs, links):
@@ -421,6 +539,27 @@ def build(dest, jobs, links):
         platform.system() == "Darwin" and platform.machine() == "x86_64",
         "Native Intel required",
     )
+    require(
+        output("sysctl", "-n", "hw.machine") == "x86_64",
+        "Native Intel hardware required",
+    )
+    for key in (
+        "CFLAGS",
+        "CXXFLAGS",
+        "LDFLAGS",
+        "CMAKE_PREFIX_PATH",
+        "CPATH",
+        "CPLUS_INCLUDE_PATH",
+        "LIBRARY_PATH",
+        "CMAKE_TOOLCHAIN_FILE",
+        "CMAKE_C_COMPILER_LAUNCHER",
+        "CMAKE_CXX_COMPILER_LAUNCHER",
+        "GITHUB_TOKEN",
+        "GH_TOKEN",
+        "ACTIONS_RUNTIME_TOKEN",
+        "ACTIONS_ID_TOKEN_REQUEST_TOKEN",
+    ):
+        os.environ.pop(key, None)
     if root.exists():
         require(p["policy"] != "strict", "Strict mode needs a fresh installation")
         return validate(root, p)
@@ -430,7 +569,14 @@ def build(dest, jobs, links):
     jobs = min(4, cpu, max(1, memory // (3 * 1024**3))) if jobs == "auto" else int(jobs)
     links = 1 if links == "auto" else int(links)
     require(jobs > 0 and links > 0, "Invalid parallelism")
+    event(
+        "parallelism", "context", jobs=jobs, links=links, cpu=cpu, memory_bytes=memory
+    )
     os.environ.update(CMAKE_BUILD_PARALLEL_LEVEL=str(jobs))
+    require(
+        shutil.disk_usage(root.parent).free > 16 * 1024**3,
+        "Source needs at least 16 GiB free including a safety margin",
+    )
     with tempfile.TemporaryDirectory(dir=root.parent, prefix=".llvmup-source-") as d:
         tmp = Path(d)
         repo = tmp / p["source_commit"]
@@ -472,7 +618,7 @@ def build(dest, jobs, links):
             LLVM_PARALLEL_LINK_JOBS=links,
         )
         with phase("configure"):
-            subprocess.run(
+            run_cmake(
                 [
                     "cmake",
                     "-S",
@@ -483,7 +629,7 @@ def build(dest, jobs, links):
                     "Ninja",
                     *["-D" + k + "=" + str(val) for k, val in flags.items()],
                 ],
-                check=True,
+                build=b,
             )
             targets = output("ninja", "-C", b, "-t", "targets", "all")
             for target in [
@@ -497,13 +643,37 @@ def build(dest, jobs, links):
                     re.search("^" + re.escape(target) + ":", targets, re.M),
                     "Missing Ninja target " + target,
                 )
-            output("ninja", "-C", b, "-n", "distribution", "install-distribution")
+            dry = output("ninja", "-C", b, "-n", "distribution", "install-distribution")
+            if os.getenv("LLVMUP_REPORT"):
+                (Path(os.environ["LLVMUP_REPORT"]) / "targets.log").write_text(
+                    "\n".join(dry.splitlines()[-30:])
+                )
+            config = (b / "build.ninja").read_text()
+            for name in ("builtins", "runtimes"):
+                lines = [
+                    line
+                    for line in config.splitlines()
+                    if "COMMAND =" in line
+                    and name + "-bins" in line
+                    and "DARWIN_osx" in line
+                ]
+                require(
+                    any(
+                        all(
+                            "-D" + k + "=" + options in line
+                            for k, options in flags.items()
+                            if k.startswith(("DARWIN_", "COMPILER_RT_ENABLE_"))
+                        )
+                        for line in lines
+                    ),
+                    "Missing Darwin restrictions for " + name,
+                )
         for label, target in [
             ("build", "distribution"),
             ("install", "install-distribution"),
         ]:
             with phase(label):
-                subprocess.run(
+                run_cmake(
                     [
                         "cmake",
                         "--build",
@@ -513,7 +683,7 @@ def build(dest, jobs, links):
                         "--parallel",
                         str(jobs),
                     ],
-                    check=True,
+                    build=b,
                 )
         for alias, tool in [
             ("clang++", "clang"),
@@ -523,6 +693,16 @@ def build(dest, jobs, links):
             link = stage / "bin" / alias
             if (alias == "clang++" or alias in s["components"]) and not link.exists():
                 link.symlink_to(tool)
+        for project in ("builtins", "runtimes"):
+            cache = (
+                b / "runtimes" / (project + "-bins") / "CMakeCache.txt"
+            ).read_text()
+            for k, value in flags.items():
+                if k.startswith(("DARWIN_osx", "COMPILER_RT_ENABLE_")):
+                    require(
+                        re.search("^" + k + r":[^=]+=" + value + "$", cache, re.M),
+                        "Unexpected runtime option " + k,
+                    )
         selection.finalize(stage, s)
         manifest = dict(
             schema=1,
@@ -550,7 +730,8 @@ def build(dest, jobs, links):
             },
         )
         (stage / ".llvmup-toolchain.json").write_text(json.dumps(manifest))
-        validate(stage, p, True)
+        with phase("validation"):
+            validate(stage, p, True)
         stage.rename(root)
         try:
             native_smoke(root, p)
@@ -560,6 +741,8 @@ def build(dest, jobs, links):
 
 
 def dispatch(cmd, *args):
+    if cmd == "smoke":
+        return native_smoke(Path(args[0]), json.load(sys.stdin))
     if cmd == "event":
         return event(*args)
     if cmd == "build":

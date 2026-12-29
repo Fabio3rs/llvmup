@@ -1536,6 +1536,7 @@ eng_parse_common() {
 
 cmd_resolve() {
     eng_parse_common "$@"
+    [ "${#ENG_POSITIONAL[@]}" -le 1 ] || eng_die "Only one version selector is allowed"
     local sel="${ENG_POSITIONAL[0]:-latest}" prov expr split
     if [ "${ENG_OPT_CONFIG:-0}" -eq 1 ]; then
         local cfg
@@ -1621,6 +1622,7 @@ eng_repair_interrupted() {
 
 cmd_install() (
     eng_parse_common "$@"
+    [ "${#ENG_POSITIONAL[@]}" -le 1 ] || eng_die "Only one version selector is allowed"
     local sel="${ENG_POSITIONAL[0]:-latest}" prov expr split
     split="$(eng_split_selector "$sel" "$ENG_OPT_PROVIDER")" || exit 1
     IFS=$'\t' read -r prov expr <<<"$split"
@@ -1724,6 +1726,9 @@ cmd_install() (
     fetch="$(eng_fetch_asset "$plan" "$work")" || exit 1
     archive="$(jq -er '.path | strings | select(length > 0)' <<<"$fetch")" || exit 1
     ENG_CACHE_HIT="$(jq -r '.cache_hit' <<<"$fetch")"
+    if [ -n "${LLVMUP_REPORT:-}" ]; then
+        wc -c < "$archive" > "$LLVMUP_REPORT/archive-bytes.txt"
+    fi
     eng_event acquisition end
     eng_event verification start
     ver="$(eng_verify "$plan" "$archive" "$work" "$policy")" || exit 1
@@ -1752,11 +1757,21 @@ cmd_install() (
     done < <(jq -r '[.tools.clang, .tools["clang++"], .tools.gcc] | .[] | strings' <<<"$disc")
 
     eng_write_manifest "$staging" "$plan" "$name" "$ver" "$disc" || exit 1
+    local native=0
+    if [ "$prov:$os:$arch" = official:macos:x64 ] && [[ "$(jq -r .asset.url <<<"$plan")" = https://* ]]; then
+        native=1
+        python3 "$ENGINE_ROOT/libexec/darwin.py" smoke "$staging" <<<"$plan" || exit 1
+    fi
 
     if [ -e "$dest" ]; then mv "$dest" "$backup" || eng_die "Cannot move existing installation aside"; fi
     if ! mv "$staging" "$dest"; then
         [ ! -e "$backup" ] || mv "$backup" "$dest"
         eng_die "Failed to publish $dest"
+    fi
+    if [ "$native" = 1 ] && ! python3 "$ENGINE_ROOT/libexec/darwin.py" smoke "$dest" <<<"$plan"; then
+        mv "$dest" "$staging" || exit 1
+        [ ! -e "$backup" ] || mv "$backup" "$dest"
+        eng_die "Published toolchain failed native validation"
     fi
     rm -rf "$backup"
     if [ "$ENG_OPT_DEFAULT" -eq 1 ]; then llvm-default-set "$name" || exit 1; fi
