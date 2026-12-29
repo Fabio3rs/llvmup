@@ -7,6 +7,7 @@ common 644 libexec/llvmup-extract.py
 common 644 libexec/recipes/official.json
 common 644 libexec/recipes/winlibs.json
 common 644 libexec/recipes/llvm-mingw.json
+bash 644 libexec/llvmup-github.sh
 bash 644 libexec/darwin.py
 bash 644 libexec/recipes/llvm-release-keys.asc
 bash 644 libexec/llvmup-selection.sh
@@ -31,6 +32,7 @@ powershell 644 Activate-Llvm.ps1
 powershell 644 Activate-LlvmVsCode.ps1
 powershell 644 Deactivate-Llvm.ps1
 powershell 644 Download-Llvm.ps1
+powershell 644 libexec/Llvm-GitHub.ps1
 powershell 644 libexec/Llvm-Selection.psm1
 powershell 644 Get-UserHome.psm1
 powershell 644 Install-Llvm.ps1

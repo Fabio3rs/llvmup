@@ -33,9 +33,39 @@ Describe 'Llvm Completion Module' {
         $locals | Should -Contain 'llvmorg-19.1.0'
     }
 
-    It 'Get-LlvmRemoteVersions returns a list (fallback works)' {
-        $remotes = Get-LlvmRemoteVersions
-        $remotes | Should -Not -BeNullOrEmpty
+    Context 'Remote releases' {
+        BeforeEach {
+            Mock Resolve-UserHome -ModuleName Llvm-Completion { $env:LLVM_TOOLCHAINS_DIR }
+            Mock Invoke-RestMethod -ModuleName Llvm-Completion { throw 'Simulated connection failure' }
+            Remove-Item -LiteralPath $script:cachePath -ErrorAction SilentlyContinue
+            $script:oldToken = $env:GITHUB_TOKEN
+            $script:oldGhToken = $env:GH_TOKEN
+        }
+
+        AfterEach {
+            $env:GITHUB_TOKEN = $script:oldToken
+            $env:GH_TOKEN = $script:oldGhToken
+        }
+
+        It 'returns fallback versions when an anonymous request fails' {
+            $env:GITHUB_TOKEN = $env:GH_TOKEN = $null
+            Get-LlvmRemoteVersions | Should -Contain 'llvmorg-20.1.8'
+            Should -Invoke Invoke-RestMethod -ModuleName Llvm-Completion -Exactly -Times 1 -ParameterFilter {
+                $TimeoutSec -eq 5 -and !$Headers.ContainsKey('Authorization')
+            }
+        }
+
+        It 'prefers GITHUB_TOKEN and reuses cached releases without another request' {
+            $env:GITHUB_TOKEN = 'primary'
+            $env:GH_TOKEN = 'secondary'
+            Mock Invoke-RestMethod -ModuleName Llvm-Completion { [pscustomobject]@{tag_name='llvmorg-99.1.2'} }
+            Get-LlvmRemoteVersions | Should -Contain 'llvmorg-99.1.2'
+            Get-LlvmRemoteVersions | Should -Contain 'llvmorg-99.1.2'
+            Should -Invoke Invoke-RestMethod -ModuleName Llvm-Completion -Exactly -Times 1
+            Should -Invoke Invoke-RestMethod -ModuleName Llvm-Completion -Exactly -Times 1 -ParameterFilter {
+                $Headers.Authorization -eq 'Bearer primary'
+            }
+        }
     }
 
     It 'Activate-Llvm completer provides completions' {

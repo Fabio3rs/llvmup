@@ -221,7 +221,8 @@ function Invoke-LlvmDoctor {
         } else { Add-DoctorCheck $checks deep.activation deep SKIP 'Functional probes disabled.' 'Use --deep for isolated child-process checks.' }
         if ($Tokens -contains '--network') {
             try {
-                $releases = Invoke-RestMethod 'https://api.github.com/repos/llvm/llvm-project/releases?per_page=1' -TimeoutSec 8 -MaximumRedirection 5 -ErrorAction Stop
+                . (Join-Path $PSScriptRoot 'libexec/Llvm-GitHub.ps1')
+                $releases = Get-LlvmGitHubReleases -TimeoutSec 8 -FirstOnly
                 if (-not $releases[0].tag_name) { throw 'No release metadata returned' }
                 Add-DoctorCheck $checks network.github network PASS 'GitHub release metadata retrieved and parsed.'
             } catch { Add-DoctorCheck $checks network.github network FAIL 'GitHub release metadata request failed.' 'Check proxy, TLS certificates and API rate limits.' }
