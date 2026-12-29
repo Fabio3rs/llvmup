@@ -1,0 +1,12 @@
+cmake_minimum_required(VERSION 3.20)
+project(intel_probe LANGUAGES C CXX)
+foreach(lang C CXX)
+  if(EXPECT_VERSION AND (NOT CMAKE_${lang}_COMPILER_ID STREQUAL "Clang" OR
+      NOT CMAKE_${lang}_COMPILER_VERSION VERSION_EQUAL EXPECT_VERSION))
+    message(FATAL_ERROR "Wrong ${lang} compiler or version")
+  endif()
+endforeach()
+add_library(answer STATIC answer.c)
+add_executable(probe main.cpp)
+target_compile_features(probe PRIVATE cxx_std_23)
+target_link_libraries(probe PRIVATE answer)

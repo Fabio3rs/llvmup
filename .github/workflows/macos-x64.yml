@@ -1,0 +1,58 @@
+name: Intel macOS laboratory
+on:
+  workflow_call:
+    inputs:
+      mode:
+        type: string
+        default: doctor
+  workflow_dispatch:
+    inputs:
+      mode:
+        type: choice
+        default: doctor
+        options: [doctor, prebuilt, source, fallback, all]
+permissions:
+  contents: read
+concurrency:
+  group: llvmup-intel
+  cancel-in-progress: false
+jobs:
+  doctor:
+    if: github.repository == 'Fabio3rs/llvmup'
+    runs-on: macos-15-intel
+    timeout-minutes: 15
+    env:
+      LLVMUP_REPORT: ${{ github.workspace }}/intel-report
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - run: |
+          /bin/bash --version
+          python3 tests/integration/darwin/lab.py doctor
+          python3 tests/integration/action_fixture.py
+      - uses: ./
+        id: fixture
+        env:
+          LLVMUP_OFFICIAL_RELEASES_FILE: ${{ runner.temp }}/llvmup-action-releases.json
+        with:
+          version: '20.1.8'
+          cache: 'false'
+      - shell: /bin/bash --noprofile --norc -eo pipefail {0}
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PREFIX: ${{ steps.fixture.outputs.toolchain-path }}
+        run: |
+          set -u
+          cd "$RUNNER_TEMP"
+          test "$CC" = "$PREFIX/bin/clang"
+          test -d "$SDKROOT"
+          llvmup run llvmorg-20.1.8 -- clang --version
+          llvmup resolve official@19.1.7 --fallback-to-source --format json | tee "$LLVMUP_REPORT/metadata.json"
+          jq -e '.asset_name=="LLVM-19.1.7-macOS-X64.tar.xz"' "$LLVMUP_REPORT/metadata.json"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: doctor-${{ github.run_attempt }}
+          path: intel-report
+          retention-days: 5

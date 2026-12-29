@@ -2324,7 +2324,7 @@ llvm-print-env-exports() {
             printf 'export CC=%q\n' "$llvm_dir/bin/clang"
             printf 'export CXX=%q\n' "$llvm_dir/bin/clang++"
             [ -z "$sdk_root" ] || printf 'export SDKROOT=%q\n' "$sdk_root"
-            if [ -x "$llvm_dir/bin/lld" ]; then
+            if [ "$(uname -s)" != Darwin ] && [ -x "$llvm_dir/bin/lld" ]; then
                 printf 'export LD=%q\n' "$llvm_dir/bin/lld"
             fi
             printf 'export LLVMUP_ACTIVE_VERSION=%q\n' "$version"
@@ -2341,7 +2341,7 @@ llvm-print-env-exports() {
                 printf 'CC=%s\n' "$llvm_dir/bin/clang"
                 printf 'CXX=%s\n' "$llvm_dir/bin/clang++"
                 [ -z "$sdk_root" ] || printf 'SDKROOT=%s\n' "$sdk_root"
-                if [ -x "$llvm_dir/bin/lld" ]; then
+                if [ "$(uname -s)" != Darwin ] && [ -x "$llvm_dir/bin/lld" ]; then
                     printf 'LD=%s\n' "$llvm_dir/bin/lld"
                 fi
                 printf 'LLVMUP_ACTIVE_VERSION=%s\n' "$version"
