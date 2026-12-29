@@ -187,10 +187,16 @@ printf '[{"tag_name":"llvmorg-18.1.8"}]'
 MOCK
     chmod +x "$BATS_TEST_TMPDIR/bin/curl"
     export NETWORK_CALLS="$BATS_TEST_TMPDIR/network-calls" PATH="$BATS_TEST_TMPDIR/bin:$PATH"
+    export GITHUB_TOKEN= GH_TOKEN=doctor-test
     run "$REPO/llvmup" doctor --network --json
     [ "$status" -eq 0 ]
     check network.github PASS
     check network.redirect PASS
+    grep 'https://api.github.com/' "$NETWORK_CALLS" | grep -q 'Authorization: Bearer doctor-test'
+    local redirect
+    redirect=$(grep 'https://github.com/' "$NETWORK_CALLS")
+    [[ "$redirect" != *Authorization:* ]]
+    [[ "$output" != *doctor-test* ]]
     [ "$(wc -l < "$NETWORK_CALLS")" -eq 2 ]
     [ "$(grep -c -- '--connect-timeout 3 --max-time 8' "$NETWORK_CALLS")" -eq 2 ]
 }

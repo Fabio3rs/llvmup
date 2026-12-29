@@ -191,9 +191,16 @@ Describe 'Doctor shell integration and network checks' {
     It 'uses bounded metadata and header requests only when requested' {
         Mock Invoke-RestMethod -ModuleName Llvm-Doctor { @([pscustomobject]@{tag_name='llvmorg-18.1.8'}) }
         Mock Invoke-WebRequest -ModuleName Llvm-Doctor { [pscustomobject]@{StatusCode=200} }
-        $data = Invoke-LlvmDoctor -Tokens @('--network','--json') | ConvertFrom-Json
+        $oldToken, $oldGhToken = $env:GITHUB_TOKEN, $env:GH_TOKEN
+        try {
+            $env:GITHUB_TOKEN = $null
+            $env:GH_TOKEN = 'doctor-test'
+            $data = Invoke-LlvmDoctor -Tokens @('--network','--json') | ConvertFrom-Json
+        } finally {
+            $env:GITHUB_TOKEN, $env:GH_TOKEN = $oldToken, $oldGhToken
+        }
         ($data.checks | Where-Object id -eq network.github).status | Should -Be PASS
-        Should -Invoke Invoke-RestMethod -ModuleName Llvm-Doctor -Times 1 -Exactly -ParameterFilter { $TimeoutSec -eq 8 }
-        Should -Invoke Invoke-WebRequest -ModuleName Llvm-Doctor -Times 1 -Exactly -ParameterFilter { $TimeoutSec -eq 8 -and $Method -eq 'Head' }
+        Should -Invoke Invoke-RestMethod -ModuleName Llvm-Doctor -Times 1 -Exactly -ParameterFilter { $TimeoutSec -eq 8 -and $Headers.Authorization -eq 'Bearer doctor-test' }
+        Should -Invoke Invoke-WebRequest -ModuleName Llvm-Doctor -Times 1 -Exactly -ParameterFilter { $TimeoutSec -eq 8 -and $Method -eq 'Head' -and !$Headers }
     }
 }

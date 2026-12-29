@@ -104,6 +104,8 @@ teardown() {
     local completion_dir="$TEST_DIR/share/bash-completion/completions"
     mkdir -p "$completion_dir" "$TEST_DIR/work"
     cp "$repo_dir/llvmup-completion.sh" "$completion_dir/llvmup"
+    mkdir -p "$TEST_DIR/bin/libexec"
+    cp "$repo_dir/libexec/llvmup-github.sh" "$TEST_DIR/bin/libexec/"
     cp "$repo_dir/llvmup-completion-common.sh" "$TEST_DIR/bin/"
     cp "$repo_dir/llvm-functions.sh" "$repo_dir/llvmup-core.sh" "$TEST_DIR/bin/"
     cp "$repo_dir/llvmup" "$TEST_DIR/bin/llvmup"
@@ -334,8 +336,9 @@ teardown() {
 }
 
 @test "user workflow: error handling provides graceful degradation" {
-    # Test with broken network (no curl)
-    rm -f "$TEST_DIR/bin/curl"
+    # Keep the executable mock ahead of the system curl.
+    printf '#!/bin/sh\nexit 7\n' > "$TEST_DIR/bin/curl"
+    [ "$(command -v curl)" = "$TEST_DIR/bin/curl" ]
 
     # Completion should still work with fallbacks
     COMP_WORDS=("llvmup" "install" "")

@@ -1,6 +1,12 @@
 #!/bin/sh
 # Shared completion helpers for Bash and Zsh.
 
+if [ -n "${ZSH_VERSION:-}" ]; then
+    . "${${(%):-%x}:A:h}/libexec/llvmup-github.sh"
+else
+    . "$(dirname "${BASH_SOURCE[0]}")/libexec/llvmup-github.sh"
+fi
+
 LLVM_COMPLETION_CACHE_DIR="${LLVM_COMPLETION_CACHE_DIR:-$HOME/.cache/llvmup}"
 LLVM_REMOTE_CACHE_FILE="${LLVM_REMOTE_CACHE_FILE:-$LLVM_COMPLETION_CACHE_DIR/remote_versions.cache}"
 LLVM_CACHE_EXPIRY_HOURS="${LLVM_CACHE_EXPIRY_HOURS:-24}"
@@ -32,7 +38,7 @@ _llvmup_get_remote_versions() {
 
     local versions
     if command -v curl >/dev/null 2>&1 && command -v jq >/dev/null 2>&1; then
-        versions=$(curl -fsSL --connect-timeout 3 --max-time 5 "https://api.github.com/repos/llvm/llvm-project/releases" 2>/dev/null | \
+        versions=$(_llvmup_github_get "https://api.github.com/repos/llvm/llvm-project/releases" -fsSL --connect-timeout 3 --max-time 5 2>/dev/null | \
             jq -r '.[].tag_name' 2>/dev/null | \
             grep -E '^llvmorg-[0-9]+\.[0-9]+\.[0-9]+$' | \
             head -20)

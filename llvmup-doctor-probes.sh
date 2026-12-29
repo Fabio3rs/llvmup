@@ -70,7 +70,8 @@ doctor_probes() {
         if ! command -v curl >/dev/null 2>&1; then
             doctor_emit network.github network FAIL 'curl is required for requested network checks.' 'Install curl.'
         else
-            result=$(curl -fsSL --connect-timeout 3 --max-time 8 --max-filesize 1048576 'https://api.github.com/repos/llvm/llvm-project/releases?per_page=1' 2>/dev/null)
+            result=$(. "$doctor_root/libexec/llvmup-github.sh" &&
+                _llvmup_github_get "https://api.github.com/repos/llvm/llvm-project/releases?per_page=1" -fsSL --connect-timeout 3 --max-time 8 --max-filesize 1048576 2>/dev/null)
             if [[ $? != 0 ]]; then
                 doctor_emit network.github network FAIL 'GitHub release metadata request failed.' 'Check proxy, TLS certificates, connectivity and GitHub rate limits.'
             elif command -v jq >/dev/null 2>&1 && printf '%s' "$result" | jq -e 'type == "array" and length > 0 and (.[0].tag_name | type == "string")' >/dev/null 2>&1; then

@@ -38,8 +38,8 @@ if [[ "$*" == *"github.com/repos/llvm/llvm-project/releases"* ]]; then
 ]
 JSON
 else
-    # Pass through to real curl for other requests
-    /usr/bin/curl "$@"
+    touch "$TEST_DIR/unexpected-request"
+    exit 7
 fi
 EOF
     chmod +x "$TEST_DIR/bin/curl"
@@ -69,7 +69,10 @@ EOF
 }
 
 teardown() {
+    local unexpected=0
+    [ ! -f "$TEST_DIR/unexpected-request" ] || unexpected=1
     rm -rf "$TEST_DIR"
+    [ "$unexpected" -eq 0 ]
 }
 
 @test "remote version fetching works with mock API" {
@@ -80,6 +83,38 @@ teardown() {
     [[ "$output" == *"llvmorg-21.1.0"* ]]
     [[ "$output" == *"llvmorg-20.1.8"* ]]
     [[ "$output" == *"llvmorg-19.1.7"* ]]
+}
+
+@test "Bash and Zsh completion authenticate only when a token is available" {
+    cat > "$TEST_DIR/bin/curl" <<'EOF'
+#!/bin/sh
+printf '%s\n' "$@" > "$TEST_DIR/request"
+exit 7
+EOF
+    for shell in bash zsh; do
+        command -v "$shell" >/dev/null || continue
+        export GITHUB_TOKEN=primary GH_TOKEN=secondary
+        local fetch='source "$1/../../llvmup-completion-common.sh"; _llvmup_get_remote_versions >/dev/null'
+        "$shell" -c "$fetch" _ "$BATS_TEST_DIRNAME"
+        grep -Fxq 'Authorization: Bearer primary' "$TEST_DIR/request"
+        unset GITHUB_TOKEN
+        "$shell" -c "$fetch" _ "$BATS_TEST_DIRNAME"
+        grep -Fxq 'Authorization: Bearer secondary' "$TEST_DIR/request"
+        unset GH_TOKEN
+        "$shell" -c "$fetch" _ "$BATS_TEST_DIRNAME"
+        [[ "$(<"$TEST_DIR/request")" != *Authorization:* ]]
+    done
+}
+
+@test "release queries never send GitHub credentials to a custom host" {
+    source "$BATS_TEST_DIRNAME/../../llvm-functions.sh"
+    unset LLVMUP_RELEASES_FILE
+    export GITHUB_TOKEN=primary LLVMUP_RELEASES_API_URL=https://api.github.com.example.org/releases
+    curl() { printf '%s\n' "$@"; }
+    run llvm-github-api-request '?per_page=10'
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"$LLVMUP_RELEASES_API_URL?per_page=10"* ]]
+    [[ "$output" != *Authorization* ]]
 }
 
 @test "remote version caching works correctly" {
@@ -97,11 +132,12 @@ teardown() {
     # Mock curl to fail (to test cache is being used)
     cat > "$TEST_DIR/bin/curl" << 'EOF'
 #!/bin/bash
-exit 1  # Simulate network failure
+touch "$TEST_DIR/unexpected-request"
+exit 1
 EOF
     chmod +x "$TEST_DIR/bin/curl"
 
-    # Second call should use cache despite curl failure
+    # A cache hit must not even attempt a request.
     run _llvm_get_remote_versions
     [ "$status" -eq 0 ]
     [[ "$output" == *"llvmorg-21.1.0"* ]]
@@ -331,8 +367,9 @@ EOF
 }
 
 @test "completion works without network access" {
-    # Remove network access by breaking curl
-    rm -f "$TEST_DIR/bin/curl"
+    # Keep the executable mock ahead of the system curl.
+    printf '#!/bin/sh\nexit 7\n' > "$TEST_DIR/bin/curl"
+    [ "$(command -v curl)" = "$TEST_DIR/bin/curl" ]
 
     # Should still provide basic completion
     COMP_WORDS=("llvmup" "install" "")

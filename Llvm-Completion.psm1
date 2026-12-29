@@ -193,7 +193,8 @@ function Get-LlvmRemoteVersions {
     }
 
     try {
-        $resp = Invoke-RestMethod -Uri 'https://api.github.com/repos/llvm/llvm-project/releases' -TimeoutSec 5 -ErrorAction Stop
+        . (Join-Path $PSScriptRoot 'libexec/Llvm-GitHub.ps1')
+        $resp = Get-LlvmGitHubReleases -TimeoutSec 5
         $tags = $resp | ForEach-Object { $_.tag_name } | Where-Object { $_ -match '^llvmorg-\d+\.\d+\.\d+$' } | Select-Object -Unique -First 20
         if ($tags -and $tags.Count -gt 0) {
             $tags | Out-File -FilePath $cacheFile -Encoding UTF8

@@ -78,6 +78,8 @@ jobs:
       run: bash tests/integration/engine_parity.sh
 
     - name: Cross-compile for Windows with llvm-mingw installed by the Bash engine
+      env:
+        GITHUB_TOKEN: ${{ github.token }}
       run: |
         export LLVM_HOME="$RUNNER_TEMP/llvmup-cross"
         engine="$PWD/libexec/sh/llvmup-engine.sh"

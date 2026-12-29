@@ -1763,7 +1763,7 @@ llvm-config-init() {
                 log_progress "Fetching available LLVM versions from GitHub..."
                 if command -v curl >/dev/null 2>&1; then
                     log_tip "Latest available versions:"
-                    local remote_versions=$(curl -s "https://api.github.com/repos/llvm/llvm-project/releases?per_page=10" | grep -o '"tag_name": *"[^"]*"' | cut -d'"' -f4 2>/dev/null)
+                    local remote_versions=$(llvm-github-api-request '?per_page=10' | grep -o '"tag_name": *"[^"]*"' | cut -d'"' -f4 2>/dev/null)
                     if [ -n "$remote_versions" ]; then
                         echo "$remote_versions" | head -10 | while IFS= read -r version; do
                             echo "  • $version"
@@ -2597,7 +2597,6 @@ llvm-detect-architecture() {
 llvm-github-api-request() {
     local endpoint="$1"
     local api_base="${LLVMUP_RELEASES_API_URL:-https://api.github.com/repos/llvm/llvm-project/releases}"
-    local token="${GITHUB_TOKEN:-${GH_TOKEN:-}}"
     local curl_args=(
         -f
         --connect-timeout 30
@@ -2631,11 +2630,8 @@ llvm-github-api-request() {
         return $?
     fi
 
-    if [ -n "$token" ]; then
-        curl_args+=(-H "Authorization: Bearer $token")
-    fi
-
-    curl "${curl_args[@]}" "${api_base}${endpoint}"
+    . "$_LLVMUP_FUNCTIONS_DIR/libexec/llvmup-github.sh" || return 1
+    _llvmup_github_get "${api_base}${endpoint}" "${curl_args[@]}"
 }
 
 llvm-get-remote-stable-releases() {
